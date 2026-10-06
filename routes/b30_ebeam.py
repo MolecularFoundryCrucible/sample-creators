@@ -18,7 +18,7 @@ from routes.deposition_common import (
     clean,
     csv_response,
     fmt_num,
-    get_name_from_orcid_cached,
+    format_user,
     incremental_refresh_rows,
     link_samples_to_dataset,
     make_state_getter,
@@ -52,7 +52,7 @@ def _dataset_to_row(details):
 
     return {
         "Date": dt.astimezone(LA_TZ).strftime("%Y-%m-%d %H:%M") if dt else "",
-        "User": get_name_from_orcid_cached(owner_orcid) if owner_orcid else "",
+        "User": format_user(details.get("owner"), owner_orcid),
         "Target": clean(sci.get("01_target_material")),
         "Power (W)": clean(sci.get("02_power_W")),
         "Rate (Å/s)": fmt_num(sci.get("03_rate_A_s"), 2),
@@ -146,8 +146,8 @@ def upload_dataset():
     try:
         ds = Dataset(
             dataset_name=dataset_name,
-            dataset_type=B30_EBEAM_CONFIG["dataset_type"],
-            owner_orcid=user["orcid"],
+            data_type=B30_EBEAM_CONFIG["dataset_type"],
+            owner=user["orcid"],
             project_id=user["selected_project"],
             instrument_name=INSTRUMENT_NAME,
             measurement=B30_EBEAM_CONFIG["measurement"],
@@ -157,11 +157,12 @@ def upload_dataset():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-    linked, failed = link_samples_to_dataset(new_dataset["dsid"], run_samples, "b30-ebeam")
+    dataset_mfid = new_dataset["dataset_mfid"]
+    linked, failed = link_samples_to_dataset(dataset_mfid, run_samples, "b30-ebeam")
 
     return jsonify({
         "dataset_name": dataset_name,
-        "dataset_id": new_dataset["dsid"],
+        "dataset_id": dataset_mfid,
         "linked_samples": linked,
         "failed_samples": failed,
     })

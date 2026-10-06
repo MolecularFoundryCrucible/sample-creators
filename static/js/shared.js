@@ -96,14 +96,15 @@ function registerLogoutReset(fn) {
     logoutResetFns.push(fn);
 }
 
-async function loginUser() {
-    const email = document.getElementById('email').value.trim();
-    if (!email) {
-        showAlert('error', 'Please enter an email address');
+async function loginUser(event) {
+    event?.preventDefault();
+    const userReference = document.getElementById('email').value.trim();
+    if (!userReference) {
+        showAlert('error', 'Please enter an email or username');
         return;
     }
     try {
-        const user = await api('/api/user/login', 'POST', { email });
+        const user = await api('/api/user/login', 'POST', { user_ref: userReference });
         populateUserInfo(user);
         showAlert('success', `Logged in as ${user.user_name}`);
     } catch (e) {
@@ -133,7 +134,7 @@ async function loadUserState() {
 }
 
 function populateUserInfo(user) {
-    document.getElementById('email').value = user.email;
+    document.getElementById('email').value = user.login_reference || user.email || user.username || '';
     document.getElementById('username').value = user.user_name;
 
     const projectSelect = document.getElementById('project');
@@ -148,6 +149,8 @@ function populateUserInfo(user) {
 
     // Update nav
     document.getElementById('nav-user-info').textContent = user.user_name;
+
+    loadSampleTypes();
 }
 
 function clearUserInfo() {
@@ -161,11 +164,13 @@ function clearUserInfo() {
     if (tagsEl) tagsEl.value = '';
     const commentsEl = document.getElementById('comments');
     if (commentsEl) commentsEl.value = '';
+    sampleTypeOptions = [];
 }
 
 async function setProject() {
     const project = document.getElementById('project').value;
     await api('/api/user/project', 'POST', { project });
+    await loadSampleTypes();
 }
 
 // ========== Generic Field Reset ==========
@@ -216,3 +221,45 @@ function populateThinFilmDropdown(thinFilms) {
         select.appendChild(opt);
     }
 }
+
+// ========== Sample Type Typeahead ==========
+
+// Distinct types for the selected project, fetched once per project and filtered in the
+// browser. A type someone else creates mid-session won't show up until the page reloads.
+let sampleTypeOptions = [];
+
+async function loadSampleTypes() {
+    try {
+        sampleTypeOptions = await api('/api/sample-types');
+    } catch {
+        sampleTypeOptions = [];
+    }
+}
+
+function initSampleTypeTypeahead() {
+    const input = document.getElementById('sample_type');
+    const results = document.getElementById('sample_type_results');
+    if (!input || !results) return;
+
+    const close = () => results.classList.add('hidden');
+
+    input.addEventListener('input', () => {
+        const q = input.value.trim().toLowerCase();
+        const matches = q ? sampleTypeOptions.filter(t => t.toLowerCase().includes(q)) : [];
+        if (!matches.length) { close(); return; }
+        results.innerHTML = matches.map(t =>
+            `<button type="button" class="typeahead-item">${escapeHtml(t)}</button>`
+        ).join('');
+        results.classList.remove('hidden');
+        results.querySelectorAll('button').forEach((btn, i) =>
+            btn.addEventListener('click', () => { input.value = matches[i]; close(); })
+        );
+    });
+
+    input.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    document.addEventListener('mousedown', e => {
+        if (!results.contains(e.target) && e.target !== input) close();
+    });
+}
+
+document.addEventListener('DOMContentLoaded', initSampleTypeTypeahead);

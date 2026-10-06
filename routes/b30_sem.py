@@ -1,16 +1,17 @@
 from flask import Blueprint, request, jsonify, session, render_template, current_app, send_file
-from routes.shared import cruc_client, publish_barcode
-from crucible import Dataset
+from routes.shared import cruc_client, format_user
+from crucible import Dataset, Sample
 from crucible.utils import get_tz_isoformat
 from config import B30_SEM_CONFIG
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from threading import Lock
-import requests
 import io
 import csv
 import os
 import json
+import time
+import uuid
 import tempfile
 import tifffile
 
@@ -18,9 +19,6 @@ b30_sem_bp = Blueprint("b30_sem", __name__)
 
 PRINTER_NAME = B30_SEM_CONFIG.get("printer_name", "crucible-printer/b30-122")
 LA_TZ = ZoneInfo("America/Los_Angeles")
-
-_ORCID_NAME_CACHE = {}
-_ORCID_NAME_CACHE_LOCK = Lock()
 
 _INCREMENTAL_CACHE = {}
 _INCREMENTAL_CACHE_LOCK = Lock()
@@ -69,11 +67,10 @@ def _dataset_to_row(details):
     date_str = dt.astimezone(LA_TZ).strftime("%Y-%m-%d %H:%M") if dt else ""
 
     owner_orcid = _pick(details, "owner_orcid", default="")
-    user_name = get_name_from_orcid_cached(owner_orcid) if owner_orcid else ""
 
     return {
         "Date": date_str,
-        "User": user_name or owner_orcid,
+        "User": format_user(details.get("owner"), owner_orcid),
         "Vacuum": _clean(sci.get("vacuum_level")),
         "Spot": _clean(sci.get("spot_size")),
         "HV (V)": _clean(sci.get("high_voltage_V")),
@@ -85,48 +82,6 @@ def _dataset_to_row(details):
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
         "_timestamp": details.get("timestamp") or "",
     }
-
-
-def get_name_from_orcid(orcid_id):
-    url = f"https://orcid.org/{orcid_id}"
-    headers = {"Accept": "application/json"}
-    try:
-        response = requests.get(url, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        name_data = data.get("person", {}).get("name", {})
-        given_names = ""
-        family_name = ""
-        credit_name = ""
-        if "given-names" in name_data:
-            given_names = name_data.get("given-names", {}).get("value", "")
-        if "family-name" in name_data:
-            family_name = name_data.get("family-name", {}).get("value", "")
-        if "credit-name" in name_data:
-            credit_name = ((name_data or {}).get("credit-name") or {}).get("value", "")
-        if credit_name:
-            return credit_name
-        elif given_names or family_name:
-            return f"{given_names} {family_name}".strip()
-        else:
-            return "Name is private or not set."
-    except requests.exceptions.RequestException as e:
-        return f"Error fetching data: {e}"
-
-
-def get_name_from_orcid_cached(orcid_id: str) -> str:
-    oid = (orcid_id or "").strip()
-    if not oid:
-        return ""
-    with _ORCID_NAME_CACHE_LOCK:
-        if oid in _ORCID_NAME_CACHE:
-            return _ORCID_NAME_CACHE[oid]
-    name = get_name_from_orcid(oid)
-    if not name:
-        name = oid
-    with _ORCID_NAME_CACHE_LOCK:
-        _ORCID_NAME_CACHE[oid] = name
-    return name
 
 
 def _get_cache_bucket(key):
@@ -167,7 +122,11 @@ def _incremental_refresh_rows(project_id, instrument_name):
         cached_ts = ts_by_id.get(dsid)
         need_fetch = (dsid not in row_by_id) or (cached_ts is None) or (s_ts > cached_ts)
         if need_fetch:
-            details = cruc_client.datasets.get(dsid=dsid, include_metadata=True)
+            details = cruc_client.datasets.get(
+                dataset_mfid=dsid,
+                include_metadata=True,
+                include_owner=True,
+            )
             row_by_id[dsid] = _dataset_to_row(details)
             ts_by_id[dsid] = _parse_ts(details.get("timestamp"))
 
@@ -416,14 +375,14 @@ def create_sample():
         return jsonify({"error": "sample_name and sample_type are required"}), 400
 
     try:
-        returned_sample = cruc_client.samples.create(
+        returned_sample = cruc_client.samples.create(Sample(
             sample_name=sample_name,
             timestamp=get_tz_isoformat(),
-            owner_orcid=user["orcid"],
+            owner=user["orcid"],
             project_id=user["selected_project"],
             sample_type=sample_type,
             description=description or None,
-        )
+        ))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -453,8 +412,30 @@ def print_barcode():
     if not sample_mfid:
         return jsonify({"error": "sample_id is required"}), 400
 
+    BROKER = os.environ.get("MQTT_BROKER", "mqtt.mfdata.org")
+    PORT = int(os.environ.get("MQTT_PORT", "8883"))
+    MQTT_USERNAME = os.environ.get("MQTT_USERNAME", "crucible-printers")
+    MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD")
+    MQTT_CA_CERTS = os.environ.get("MQTT_CA_CERTS")  # optional path to CA bundle
+    CMD_TOPIC = PRINTER_NAME + "/print"
+
+    payload = {
+        "job_id": str(uuid.uuid4()),
+        "mfid": sample_mfid,
+        "name": sample_name,
+        "ts": time.time(),
+    }
+
+    import paho.mqtt.publish as publish
     try:
-        publish_barcode(PRINTER_NAME, sample_mfid, sample_name)
+        publish.single(
+            topic=CMD_TOPIC,
+            payload=json.dumps(payload),
+            hostname=BROKER,
+            port=PORT,
+            auth={"username": MQTT_USERNAME, "password": MQTT_PASSWORD},
+            tls={"ca_certs": None},
+        )
     except Exception as e:
         current_app.logger.error(f"[b30_sem] Barcode print failed: {e}")
         return jsonify({"error": str(e)}), 500
@@ -529,19 +510,19 @@ def upload_dataset():
     try:
         ds = Dataset(
             dataset_name=dataset_name,
-            dataset_type=B30_SEM_CONFIG["dataset_type"],
-            owner_orcid=user["orcid"],
+            data_type=B30_SEM_CONFIG["dataset_type"],
+            owner=user["orcid"],
             project_id=user["selected_project"],
             instrument_name=B30_SEM_CONFIG["instrument_name"],
             measurement=B30_SEM_CONFIG["measurement"],
             timestamp=get_tz_isoformat(),
         )
         new_dataset = cruc_client.datasets.create(ds, scientific_metadata=scientific_metadata)
-        dataset_id = new_dataset["dsid"]
+        dataset_mfid = new_dataset["dataset_mfid"]
 
         cruc_client.datasets.add_sample(
-            dataset_id=dataset_id,
-            sample_id=state["sample_unique_id"],
+            dataset_mfid=dataset_mfid,
+            sample_mfid=state["sample_unique_id"],
         )
 
         # Upload files if provided
@@ -559,7 +540,7 @@ def upload_dataset():
                 fobj.save(tmp)
                 tmp_path = tmp.name
             try:
-                cruc_client.files.add_file_to_dataset(dataset_id, tmp_path)
+                cruc_client.datasets.add_file(dataset_mfid, tmp_path)
                 uploaded_files.append(fobj.filename)
             except Exception as e:
                 current_app.logger.warning(f"[b30_sem] File upload failed for {fobj.filename}: {e}")
@@ -571,7 +552,7 @@ def upload_dataset():
 
     return jsonify({
         "dataset_name": dataset_name,
-        "dataset_id": dataset_id,
+        "dataset_id": dataset_mfid,
         "sample_name": state["sample_name"],
         "uploaded_files": uploaded_files,
     })

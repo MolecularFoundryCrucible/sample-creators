@@ -9,6 +9,8 @@ from routes.rga import rga_bp
 from routes.b30_sputter import b30_sputter_bp, blueprint_name
 from routes.b30_ebeam import b30_ebeam_bp
 from routes.b30_sem import b30_sem_bp
+from routes.electrolyte import electrolyte_bp
+from routes.schema_forms import schema_forms_bp
 
 from routes.print_only import print_bp
 
@@ -44,6 +46,8 @@ def create_app():
         )
     app.register_blueprint(b30_sem_bp, url_prefix="/b30-sem")
     app.register_blueprint(b30_ebeam_bp, url_prefix="/b30-ebeam")
+    app.register_blueprint(electrolyte_bp, url_prefix="/electrolyte")
+    app.register_blueprint(schema_forms_bp, url_prefix="/schema-forms")
     app.register_blueprint(print_bp, url_prefix="/print")
 
     # The sputter app used to live at a single URL, before it was split per tool.
@@ -54,6 +58,18 @@ def create_app():
     @app.context_processor
     def inject_sputter_tools():
         return {"sputter_tools": SPUTTER_TOOLS, "sputter_blueprint_name": blueprint_name}
+
+    @app.url_defaults
+    def add_static_version(endpoint, values):
+        """Append the file's mtime to static URLs so a deploy invalidates browser caches."""
+        if endpoint != "static" or "filename" not in values:
+            return
+        try:
+            path = os.path.join(app.static_folder, values["filename"])
+            values["v"] = int(os.path.getmtime(path))
+        except OSError:
+            # A missing asset should 404 on its own, not 500 every page that links it.
+            pass
 
     @app.route("/")
     def index():
