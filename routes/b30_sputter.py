@@ -32,7 +32,7 @@ BLUEPRINT_NAME_PREFIX = "b30_sputter_"
 LOGBOOK_COLS = [
     "Date", "User", "Gas", "Press. (mTorr)", "Temp. (°C)", "Target", "Source",
     "Power (W)", "DCV (V)", "Indiv. rates (Å/s)", "Tot. rate (Å/s)",
-    "Time (s)", "Thickness (nm)", "Comment",
+    "Time (s)", "Thickness (nm)", "Purpose", "Comment",
 ]
 
 # Cache settings
@@ -277,6 +277,7 @@ def _dataset_to_row(details):
         "Tot. rate (Å/s)": fmt_num(pick(sci, "19_rate_A_s", "rate_A_s", default=""), 2),
         "Time (s)": pick(sci, "21_deposition_time_s", "deposition_time_s", default=""),
         "Thickness (nm)": pick(sci, "20_layer_thickness_nm", "layer_thickness_nm", default=""),
+        "Purpose": pick(sci, "23_deposition_purpose", default=""),
         "Comment": pick(sci, "22_comment", "comment", default=""),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
         "_timestamp": details.get("timestamp") or "",

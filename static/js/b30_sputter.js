@@ -647,7 +647,7 @@ function buildDatasetPreview(sampleNames, payload) {
 const SPUTTER_LOGBOOK_COLS = [
   "Date", "User", "Gas", "Press. (mTorr)", "Temp. (\u00b0C)", "Target", "Source",
   "Power (W)", "DCV (V)", "Indiv. rates (\u00c5/s)", "Tot. rate (\u00c5/s)", "Time (s)",
-  "Thickness (nm)", "Comment"
+  "Thickness (nm)", "Purpose", "Comment"
 ];
 
 function logbookParams() {

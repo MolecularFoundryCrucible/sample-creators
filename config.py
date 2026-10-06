@@ -89,7 +89,8 @@ SPUTTER_DATASET_FIELDS = [
         {"key": "19_rate_A_s", "label": "Deposition rate (Å/s)",      "type": "number"},
         {"key": "20_layer_thickness_nm", "label": "Layer Thickness (nm)",      "type": "number"},
         {"key": "21_deposition_time_s",        "label": "Deposition time (s)",             "type": "number"},
-        {"key": "22_comment",          "label": "Comment",               "type": "text"},
+        {"key": "23_deposition_purpose", "label": "Deposition purpose", "type": "select", "options": ["", "Target cleaning", "Sample cleaning", "Adhesion layer", "Catalyst layer", "Contact layer"]},
+        {"key": "22_comment",          "label": "Comment",               "type": "text"},  
 ]
 
 # One entry per sputter tool. Each tool gets its own page, session, rate-index cache and
