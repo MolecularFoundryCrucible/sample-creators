@@ -16,3 +16,4 @@ log/
 log/
 .env
 .DS_Store
+.vscode/

@@ -54,7 +54,7 @@ PRINT_CONFIG = {
 
 # B30 SPUTTER CONFIG (AJA + Lesker)
 TARGET_MATERIAL_OPTIONS = [
-    "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cu",
+    "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cr", "Cu",
     "CuAlO2", "Fe", "Ga2O3", "Gd", "Ge", "In", "Ir", "ITO", "Mn", "Nb", "Ni",
     "Ni75Mo25", "Ni85Mo15", "Pd", "Pt", "Ru", "Sb", "SiO2", "Sn", "SnO2",
     "SrTiO3", "Ta", "Ta2O5", "Ti", "V", "W", "Zn", "Zr", "Other"
@@ -147,6 +147,7 @@ B30_EBEAM_CONFIG = {
         {"key": "03_rate_A_s",                  "label": "Deposition rate (Å/s)",      "type": "number"},
         {"key": "04_base_pressure_mTorr",       "label": "Base pressure (mTorr)",      "type": "number"},
         {"key": "05_deposition_pressure_mTorr", "label": "Deposition pressure (mTorr)", "type": "number"},
+        {"key": "layer_thickness_nm",           "label": "Layer Thickness (nm)",       "type": "number"},
         {"key": "06_comment",                   "label": "Comment",                    "type": "text"},
     ],
 }

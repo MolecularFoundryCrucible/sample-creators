@@ -36,7 +36,7 @@ PRINTER_NAME = B30_EBEAM_CONFIG.get("printer_name", "crucible-printer/b30-113")
 
 LOGBOOK_COLS = [
     "Date", "User", "Target", "Power (W)", "Rate (Å/s)",
-    "Base press. (mTorr)", "Dep. press. (mTorr)", "Comment",
+    "Base press. (mTorr)", "Dep. press. (mTorr)", "Thickness (nm)", "Comment",
 ]
 
 _get_state = make_state_getter("b30_ebeam")
@@ -58,6 +58,7 @@ def _dataset_to_row(details):
         "Rate (Å/s)": fmt_num(sci.get("03_rate_A_s"), 2),
         "Base press. (mTorr)": clean(sci.get("04_base_pressure_mTorr")),
         "Dep. press. (mTorr)": clean(sci.get("05_deposition_pressure_mTorr")),
+        "Thickness (nm)": clean(sci.get("layer_thickness_nm")),
         "Comment": clean(sci.get("06_comment")),
         "_target_1": clean(sci.get("01_target_material")),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
