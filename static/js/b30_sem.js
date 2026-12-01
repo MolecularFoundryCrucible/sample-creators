@@ -409,6 +409,9 @@ async function _doUpload(metadata) {
         }
 
         let msg = `Dataset uploaded: ${result.dataset_name} (${result.dataset_id})`;
+        if (result.datasets && result.datasets.length > 1) {
+            msg = `${result.datasets.length} datasets created — logbook entry: ${result.dataset_name}`;
+        }
         if (result.uploaded_files && result.uploaded_files.length > 0) {
             msg += ` — ${result.uploaded_files.length} file(s) attached`;
         }

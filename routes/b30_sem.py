@@ -81,6 +81,7 @@ def _dataset_to_row(details):
         "Comment": _clean(sci.get("comment")),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
         "_timestamp": details.get("timestamp") or "",
+        "_child": bool(sci.get("logbook_parent_id")),
     }
 
 
@@ -134,7 +135,8 @@ def _incremental_refresh_rows(project_id, instrument_name):
     bucket["ordered_ids"] = ordered_ids
     bucket["last_scan_at"] = datetime.now(timezone.utc)
 
-    return [row_by_id[i] for i in ordered_ids]
+    #return [row_by_id[i] for i in ordered_ids]
+    return [row_by_id[i] for i in ordered_ids if not row_by_id[i].get("_child")]
 
 
 # ---------- TIFF metadata extraction ----------
@@ -442,6 +444,35 @@ def print_barcode():
 
     return jsonify({"ok": True, "sample_id": sample_mfid, "sample_name": sample_name}), 200
 
+# --- create dataset ----
+def _create_sem_dataset(user, sample_mfid, name, scientific_metadata, file_objs):
+    ds = Dataset(
+        dataset_name=name,
+        data_type=B30_SEM_CONFIG["dataset_type"],
+        owner=user["orcid"],
+        project_id=user["selected_project"],
+        instrument_name=B30_SEM_CONFIG["instrument_name"],
+        measurement=B30_SEM_CONFIG["measurement"],
+        timestamp=get_tz_isoformat(),
+    )
+    new_dataset = cruc_client.datasets.create(ds, scientific_metadata=scientific_metadata)
+    dataset_mfid = new_dataset["dataset_mfid"]
+    cruc_client.datasets.add_sample(dataset_mfid=dataset_mfid, sample_mfid=sample_mfid)
+
+    uploaded = []
+    for fobj in file_objs:
+        suffix = os.path.splitext(fobj.filename)[1]
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            fobj.save(tmp)
+            tmp_path = tmp.name
+        try:
+            cruc_client.datasets.add_file(dataset_mfid, tmp_path)
+            uploaded.append(fobj.filename)
+        except Exception as e:
+            current_app.logger.warning(f"[b30_sem] File upload failed for {fobj.filename}: {e}")
+        finally:
+            os.unlink(tmp_path)
+    return dataset_mfid, uploaded
 
 # ---------- Dataset upload ----------
 
