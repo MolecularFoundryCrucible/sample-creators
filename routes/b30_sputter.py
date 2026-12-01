@@ -42,6 +42,10 @@ RATE_INDEX_TTL_SECONDS = 300  # 5 minutes
 _RATE_INDEXES = {}
 _RATE_INDEX_LOCK = Lock()
 
+#Saved per-dataset copy, so a refresh only fetches what's new or changed.
+# tool key -> {"by_id": {dataset_id: rate entry or None}, "ts_by_id": {dataset_id: datetime}}
+_RATE_ENTRIES = {}
+
 
 def blueprint_name(tool_key):
     """Registered blueprint name for a tool, e.g. "aja" -> "b30_sputter_aja"."""
@@ -118,61 +122,142 @@ def _index_is_stale(tool_key):
     age = (datetime.now(timezone.utc) - entry["built_at"]).total_seconds()
     return age > RATE_INDEX_TTL_SECONDS
 
-def _build_rate_index_from_reference_sample(ref_sample):
+# def _build_rate_index_from_reference_sample(ref_sample):
+#     """
+#     Builds:
+#       key -> {
+#         "19_rate_A_s": float,
+#         "timestamp": str,
+#         "dataset_id": str,
+#         "ts_dt": datetime (internal)
+#       }
+#     Keeping only the newest timestamp per key.
+#     """
+#     index = {}
+
+#     sample = cruc_client.samples.get(ref_sample)
+#     datasets = sample.get("datasets", []) or []
+
+#     for link in datasets:
+#         ds_id = link.get("unique_id") or link.get("id")
+#         if not ds_id:
+#             continue
+
+#         try:
+#             md = cruc_client.datasets.get_scientific_metadata(ds_id) or {}
+#             sci = md.get("scientific_metadata", {}) or {}
+
+#             key = _build_rate_key(
+#                 sci.get("09_target_material", ""),
+#                 sci.get("03_gas1", ""),
+#                 sci.get("04_gas1_pc", ""),
+#                 sci.get("11_power_W", ""),
+#                 sci.get("07_pressure_mTorr", ""),
+#                 sci.get("10_power_source", ""),
+#             )
+
+#             rate_val = sci.get("19_rate_A_s")
+#             if rate_val in ("", None):
+#                 continue
+
+#             ds_obj = cruc_client.datasets.get(ds_id) or {}
+#             ts = ds_obj.get("timestamp", "")
+#             ts_dt = parse_ts(ts)
+
+#             prev = index.get(key)
+#             if prev is None or ts_dt > prev["ts_dt"]:
+#                 index[key] = {
+#                     "19_rate_A_s": float(rate_val),
+#                     "timestamp": ts,
+#                     "dataset_id": ds_id,
+#                     "ts_dt": ts_dt,  # internal
+#                 }
+
+#         except Exception as e:
+#             current_app.logger.warning(f"[b30] Skipping dataset {ds_id}: {e}")
+#             continue
+
+#     return index
+
+def _dataset_to_rate_entry(details):
+    """One dataset's rate entry, or None if it has no rate recorded."""
+    sci = details.get("scientific_metadata") or {}
+
+    rate_val = sci.get("19_rate_A_s")
+    if rate_val in ("", None):
+        return None
+
+    ts = details.get("timestamp", "")
+    return {
+        "key": _build_rate_key(
+            sci.get("09_target_material", ""),
+            sci.get("03_gas1", ""),
+            sci.get("04_gas1_pc", ""),
+            sci.get("11_power_W", ""),
+            sci.get("07_pressure_mTorr", ""),
+            sci.get("10_power_source", ""),
+        ),
+        "19_rate_A_s": float(rate_val),
+        "timestamp": ts,
+        "dataset_id": details.get("unique_id"),
+        "ts_dt": parse_ts(ts),
+    }
+
+def _build_rate_index_from_reference_sample(ref_sample, force=False):
     """
-    Builds:
-      key -> {
-        "19_rate_A_s": float,
-        "timestamp": str,
-        "dataset_id": str,
-        "ts_dt": datetime (internal)
-      }
-    Keeping only the newest timestamp per key.
+    Rebuild key -> newest rate entry for this tool's calibration sample.
+
+    Mirrors the logbook cache: one cheap call lists the linked datasets, and full
+    metadata is fetched only for datasets that are new or whose timestamp moved.
+    force=True throws the saved copy away first (a true full rebuild).
     """
-    index = {}
+    store = _RATE_ENTRIES.setdefault(_tool_key(), {"by_id": {}, "ts_by_id": {}})
+    by_id, ts_by_id = store["by_id"], store["ts_by_id"]
+    if force:
+        by_id.clear()
+        ts_by_id.clear()
 
     sample = cruc_client.samples.get(ref_sample)
-    datasets = sample.get("datasets", []) or []
+    links = {
+        l["unique_id"]: l
+        for l in (sample.get("datasets") or [])
+        if l.get("unique_id")
+    }
 
-    for link in datasets:
-        ds_id = link.get("unique_id") or link.get("id")
-        if not ds_id:
+    # forget datasets that were unlinked or deleted
+    for dsid in list(by_id):
+        if dsid not in links:
+            by_id.pop(dsid, None)
+            ts_by_id.pop(dsid, None)
+
+    # fetch only new or changed datasets
+    fetched = 0
+    for dsid, link in links.items():
+        link_ts = parse_ts(link.get("timestamp"))
+        cached_ts = ts_by_id.get(dsid)
+        if dsid in by_id and cached_ts is not None and not (link_ts and link_ts > cached_ts):
             continue
-
         try:
-            md = cruc_client.datasets.get_scientific_metadata(ds_id) or {}
-            sci = md.get("scientific_metadata", {}) or {}
-
-            key = _build_rate_key(
-                sci.get("09_target_material", ""),
-                sci.get("03_gas1", ""),
-                sci.get("04_gas1_pc", ""),
-                sci.get("11_power_W", ""),
-                sci.get("07_pressure_mTorr", ""),
-                sci.get("10_power_source", ""),
-            )
-
-            rate_val = sci.get("19_rate_A_s")
-            if rate_val in ("", None):
-                continue
-
-            ds_obj = cruc_client.datasets.get(ds_id) or {}
-            ts = ds_obj.get("timestamp", "")
-            ts_dt = parse_ts(ts)
-
-            prev = index.get(key)
-            if prev is None or ts_dt > prev["ts_dt"]:
-                index[key] = {
-                    "19_rate_A_s": float(rate_val),
-                    "timestamp": ts,
-                    "dataset_id": ds_id,
-                    "ts_dt": ts_dt,  # internal
-                }
-
+            details = cruc_client.datasets.get(dsid, include_metadata=True)
+            by_id[dsid] = _dataset_to_rate_entry(details)
+            ts_by_id[dsid] = parse_ts(details.get("timestamp"))
+            fetched += 1
         except Exception as e:
-            current_app.logger.warning(f"[b30] Skipping dataset {ds_id}: {e}")
-            continue
+            # not stored, so the next refresh retries it
+            current_app.logger.warning(f"[b30] Skipping dataset {dsid}: {e}")
 
+    current_app.logger.info(
+        f"[b30] Rate entries for {_tool_key()}: {len(links)} linked, {fetched} fetched"
+    )
+
+    # in-memory step: newest entry wins per key
+    index = {}
+    for e in by_id.values():
+        if e is None:
+            continue
+        prev = index.get(e["key"])
+        if prev is None or e["ts_dt"] > prev["ts_dt"]:
+            index[e["key"]] = e
     return index
 
 def get_rate_index(force=False):
@@ -194,7 +279,7 @@ def get_rate_index(force=False):
             return _RATE_INDEXES[tool_key]["index"]
 
         try:
-            new_index = _build_rate_index_from_reference_sample(ref_sample)
+            new_index = _build_rate_index_from_reference_sample(ref_sample, force = force)
             _RATE_INDEXES[tool_key] = {"index": new_index, "built_at": datetime.now(timezone.utc)}
             current_app.logger.info(
                 f"[b30] Rate index rebuilt for {tool_key}: {len(new_index)} keys "
