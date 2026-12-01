@@ -310,19 +310,30 @@ function updateTargetOptionsFromRows(rows, preserveSelection = true) {
     sel.value = options.includes(prev) ? prev : "All";
 }
 
-function renderLogbookRows(cols, rows) {
+// onLoad is optional: when given, each row starts with a Load button that passes it the row.
+function renderLogbookRows(cols, rows, onLoad = null) {
     const tbody = document.getElementById('recent-table-body');
     if (!tbody) return;
     tbody.innerHTML = '';
 
     if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="${cols.length}">No datasets found.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${cols.length + (onLoad ? 1 : 0)}">No datasets found.</td></tr>`;
         return;
     }
 
     rows.forEach((r, i) => {
         const tr = document.createElement('tr');
         tr.style.background = (i % 2 === 0) ? '#ffffff' : '#f2f2f2';
+        if (onLoad) {
+            const td = document.createElement('td');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn';
+            button.textContent = 'Load';
+            button.addEventListener('click', () => onLoad(r));
+            td.appendChild(button);
+            tr.appendChild(td);
+        }
         cols.forEach(c => {
             const td = document.createElement('td');
             td.textContent = r[c] ?? '';

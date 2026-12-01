@@ -107,6 +107,7 @@ SPUTTER_TOOLS = {
         "card_description": "Look up or create samples by barcode and upload AJA sputtering deposition parameters to Crucible.",
         "instrument_mfid": "0tfn1vtxesrdn000waaft9ntrg",  # b30 - aja sputter tool (prod MFID)
         "calibration_sample_id": "0tgfny1b35rwd000x35nr7a9d8",
+        "logbook_load": True,  # "Load" button that copies a logbook run into the entry form
         "printer_name": "crucible-printer/b30-113",
         "dataset_type": "Sputtering Parameters",
         "measurement": "Sputtering",

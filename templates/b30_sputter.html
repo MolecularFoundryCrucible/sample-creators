@@ -205,6 +205,7 @@
       <table id="recent-table" class="preview-table" style="table-layout: fixed; width: 100%;">
         <thead>
           <tr>
+            {% if config.logbook_load %}<th style="width: 80px;"></th>{% endif %}
             <th style="resize: horizontal; overflow: auto;">Date</th>
             <th style="resize: horizontal; overflow: auto;">User</th>
             <th style="resize: horizontal; overflow: auto;">Gas</th><th style="resize: horizontal; overflow: auto;">Press. (mTorr)</th>
@@ -216,7 +217,7 @@
           </tr>
         </thead>
         <tbody id="recent-table-body">
-          <tr><td colspan="15">Click Refresh to load datasets.</td></tr>
+          <tr><td colspan="{{ 16 if config.logbook_load else 15 }}">Click Refresh to load datasets.</td></tr>
         </tbody>
       </table>
     </div>
@@ -237,6 +238,7 @@
 <script>
     // Which tool's page this is — every API call from this page is prefixed with it.
     const DEPOSITION_API_BASE = {{ config.url_prefix | tojson }};
+    const LOGBOOK_LOAD_ENABLED = {{ config.get('logbook_load', False) | tojson }};
 </script>
 <script src="{{ url_for('static', filename='js/deposition_common.js') }}"></script>
 <script src="{{ url_for('static', filename='js/b30_sputter.js') }}"></script>
