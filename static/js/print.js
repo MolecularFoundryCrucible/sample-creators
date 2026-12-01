@@ -200,6 +200,12 @@ function addBulkRows() {
     addParsed(document.getElementById('bulk_text').value);
 }
 
+// ========== Printer selection ==========
+
+function loadPrinters() {
+    return populatePrinterSelect('printer_name');
+}
+
 // ========== Printing ==========
 
 function printAll() {
@@ -207,7 +213,7 @@ function printAll() {
     const items = [...printList.entries()].map(([mfid, name]) => ({ mfid, name }));
 
     if (!printer) {
-        showAlert('error', 'Enter a printer name');
+        showAlert('error', 'Select a printer');
         return;
     }
     if (!items.length) {
@@ -243,4 +249,5 @@ async function sendPrintJob(printer, items) {
 document.addEventListener('DOMContentLoaded', async () => {
     await loadUserState();
     renderPrintList();
+    loadPrinters();
 });

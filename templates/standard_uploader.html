@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}{{ tool_config.card_title }}{% endblock %}
+
+{% block content %}
+<h1>{{ tool_config.card_title }}</h1>
+<p class="help-text" style="margin-top:-12px; margin-bottom:16px;">{{ tool_config.card_description }}</p>
+
+<div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
+  <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-recent" onclick="switchTab('tab-recent')">Logbook</button>
+</div>
+
+<!-- TAB 1: Data Entry -->
+<div id="tab-entry" class="tab-panel">
+    <div class="two-column">
+        {% include "partials/uploader_left_panel.html" %}
+
+        <div class="right-panel">
+
+            <!-- Files & Dataset Details -->
+            <section class="section" id="section-upload">
+                <h2>Files &amp; Upload Settings</h2>
+                <div class="form-group">
+                    <label>Files to upload</label>
+                    <input type="file" id="std-files" multiple>
+                    <p class="help-text">Select one or more files to upload.</p>
+                </div>
+
+                <div class="form-group" style="margin-top:6px;">
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                        <input type="checkbox" id="std-group-as-one" checked style="width:auto;">
+                        <span>Group selected files into a single dataset</span>
+                    </label>
+                    <p class="help-text">When unchecked, each selected file will create an independent dataset.</p>
+                </div>
+
+                <div class="form-group">
+                    <label>Ingestor</label>
+                    <input type="text" id="std-ingestor" value="{{ tool_config.ingestor }}" placeholder="Crucible Ingestor Class">
+                </div>
+
+                <div class="form-group">
+                    <label>Dataset Name (Optional override)</label>
+                    <input type="text" id="std-dataset-name" placeholder="Leave empty for auto-generated name">
+                </div>
+
+                <div class="form-group">
+                    <label>Session Name (Optional)</label>
+                    <input type="text" id="std-session-name" placeholder="Optional session name">
+                </div>
+
+                <div class="form-group">
+                    <label>Keywords (comma-separated)</label>
+                    <input type="text" id="std-keywords" placeholder="e.g. in_situ, optics, PL">
+                </div>
+
+                <div class="form-group">
+                    <label>Comments</label>
+                    <textarea id="std-comments" rows="3" placeholder="Optional notes for this dataset" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
+                </div>
+
+                <div class="button-row" style="margin-top:16px;">
+                    <button class="btn btn-primary" id="btn-std-upload" onclick="startStandardUpload()" style="font-size:15px; padding:10px 20px;">
+                        Upload Dataset(s)
+                    </button>
+                </div>
+            </section>
+
+            <!-- Upload Status & Progress -->
+            <section class="section hidden" id="section-progress">
+                <h2>Upload Status</h2>
+                <div id="std-upload-progress" style="margin-top:10px;"></div>
+                <div id="std-upload-result" style="margin-top:10px;"></div>
+            </section>
+
+        </div>
+    </div>
+</div>
+
+<!-- TAB 2: Recent Datasets Logbook -->
+<div id="tab-recent" class="tab-panel" style="display:none;">
+    <section class="section">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <h2>Recent {{ tool_config.nav_label }} Datasets</h2>
+            <div style="display:flex; gap:8px;">
+                <button class="btn btn-secondary" onclick="loadRecentDatasets()">Refresh</button>
+                <button class="btn btn-secondary" onclick="exportCsv()">Export CSV</button>
+            </div>
+        </div>
+        <div style="overflow:auto; max-height:600px;">
+            <table class="preview-table" style="table-layout:fixed; width:100%;">
+                <thead>
+                    <tr>
+                        <th style="width:140px;">Date</th>
+                        <th style="width:160px;">User</th>
+                        <th style="width:200px;">Dataset Name</th>
+                        <th style="width:160px;">Measurement</th>
+                        <th style="width:130px;">Data Type</th>
+                        <th style="width:220px;">Dataset ID</th>
+                        <th>Comment</th>
+                    </tr>
+                </thead>
+                <tbody id="recent-table-body">
+                    <tr><td colspan="7">Loading datasets…</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+
+<script id="tool-config-json" type="application/json">{{ tool_config | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+{{ vite_entry('upload') }}
+{{ vite_entry('instrument') }}
+<script src="{{ url_for('static', filename='js/uploader_common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/standard_uploader.js') }}"></script>
+{% endblock %}

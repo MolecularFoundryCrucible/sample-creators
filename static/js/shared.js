@@ -18,15 +18,116 @@ async function api(url, method = 'GET', body = null) {
     return data;
 }
 
+// ========== Printer selection ==========
+
+// Populates a <select> with the printers crucible-api has ever seen a status heartbeat
+// from (routes/shared.py::list_printers()), labeled with live online/offline state.
+// Shared by every page with a barcode-printer picker, instead of a hardcoded list.
+async function populatePrinterSelect(selectId) {
+    const select = document.getElementById(selectId);
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = '<option value="">Loading printers…</option>';
+    try {
+        const data = await api('/print/api/printers');
+        const printers = [...data.printers].sort((a, b) => a.printer_id.localeCompare(b.printer_id));
+
+        if (!printers.length) {
+            select.innerHTML = '<option value="">No printers found</option>';
+            return;
+        }
+
+        select.innerHTML = '';
+        for (const p of printers) {
+            const opt = document.createElement('option');
+            opt.value = p.printer_id;
+            opt.textContent = `${p.printer_id} — ${p.online ? 'online' : 'offline'}`;
+            select.appendChild(opt);
+        }
+        if (printers.some(p => p.printer_id === previous)) select.value = previous;
+    } catch (e) {
+        select.innerHTML = '<option value="">Failed to load printers</option>';
+        showAlert('error', `Could not load printers: ${e.message}`);
+    }
+}
+
 // ========== Alert System ==========
 
-function showAlert(type, message) {
+function hubBaseUrl() {
+    const raw = (typeof CRUCIBLE_HUB_URL !== 'undefined' && CRUCIBLE_HUB_URL)
+        ? CRUCIBLE_HUB_URL
+        : 'https://crucible.lbl.gov/hub';
+    return String(raw).replace(/\/+$/, '');
+}
+
+function hubDatasetUrl(datasetId) {
+    return datasetId ? `${hubBaseUrl()}/datasets/${encodeURIComponent(datasetId)}` : '';
+}
+
+function hubProjectUrl(projectId) {
+    return projectId ? `${hubBaseUrl()}/projects/${encodeURIComponent(projectId)}` : '';
+}
+
+function showAlert(type, message, options = {}) {
     const container = document.getElementById('alert-container');
+    if (!container) return;
     const alert = document.createElement('div');
     alert.className = `alert alert-${type}`;
-    alert.textContent = message;
+
+    const linkUrl = typeof options?.linkUrl === 'string' && /^(https?:\/\/|\/)/i.test(options.linkUrl) ? options.linkUrl : '';
+
+    if (!linkUrl) {
+        alert.textContent = message;
+        container.appendChild(alert);
+        const durationMs = options?.durationMs ?? 5000;
+        setTimeout(() => alert.remove(), durationMs);
+        return;
+    }
+
+    alert.classList.add('alert-has-link');
+
+    const body = document.createElement('div');
+    body.className = 'alert-body';
+
+    const msgEl = document.createElement('div');
+    msgEl.className = 'alert-message';
+    msgEl.textContent = message;
+    body.appendChild(msgEl);
+
+    const link = document.createElement('a');
+    link.className = 'alert-link';
+    link.href = linkUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = options.linkText || 'Open in Crucible Hub \u2197';
+    body.appendChild(link);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'alert-close';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.innerHTML = '&times;';
+    closeBtn.onclick = () => alert.remove();
+
+    alert.appendChild(body);
+    alert.appendChild(closeBtn);
     container.appendChild(alert);
-    setTimeout(() => alert.remove(), 5000);
+
+    const durationMs = options?.durationMs ?? 15000;
+    let timeoutId = setTimeout(() => alert.remove(), durationMs);
+
+    alert.addEventListener('mouseenter', () => {
+        if (timeoutId) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+        }
+    });
+
+    alert.addEventListener('mouseleave', () => {
+        if (!timeoutId) {
+            timeoutId = setTimeout(() => alert.remove(), durationMs);
+        }
+    });
 }
 
 // ========== Modal ==========
@@ -86,6 +187,9 @@ function closeModal() {
 
 // ========== User Login/Logout ==========
 
+let currentUserState = null;
+let userStateEpoch = 0;
+
 // ========== Login/Logout Reset Hooks ==========
 
 // Pages register callbacks here to reset their own form state. Several layers can be
@@ -105,6 +209,7 @@ async function loginUser(event) {
     }
     try {
         const user = await api('/api/user/login', 'POST', { user_ref: userReference });
+        userStateEpoch++;
         populateUserInfo(user);
         showAlert('success', `Logged in as ${user.user_name}`);
     } catch (e) {
@@ -115,6 +220,7 @@ async function loginUser(event) {
 async function logoutUser() {
     try {
         await api('/api/user/logout', 'POST');
+        userStateEpoch++;
         clearUserInfo();
         showAlert('success', 'Logged out');
     } catch (e) {
@@ -124,16 +230,31 @@ async function logoutUser() {
     }
 }
 
-async function loadUserState() {
-    try {
-        const user = await api('/api/user');
-        populateUserInfo(user);
-    } catch {
-        // Not logged in, that's fine
-    }
+function loadUserState() {
+    const epoch = userStateEpoch;
+    const p = (async () => {
+        try {
+            const user = await api('/api/user');
+            if (epoch === userStateEpoch) populateUserInfo(user);
+            return currentUserState;
+        } catch {
+            // Not logged in, that's fine
+            if (epoch === userStateEpoch) {
+                currentUserState = null;
+                window.__crucibleUser = null;
+            }
+            return currentUserState;
+        }
+    })();
+    window.__crucibleUserPromise = p;
+    return p;
 }
 
 function populateUserInfo(user) {
+    currentUserState = user;
+    window.__crucibleUser = user;
+    // React islands (synthesis, traveler) follow the login through this event.
+    window.dispatchEvent(new CustomEvent('crucible:user', { detail: user }));
     document.getElementById('email').value = user.login_reference || user.email || user.username || '';
     document.getElementById('username').value = user.user_name;
 
@@ -154,6 +275,9 @@ function populateUserInfo(user) {
 }
 
 function clearUserInfo() {
+    currentUserState = null;
+    window.__crucibleUser = null;
+    window.dispatchEvent(new CustomEvent('crucible:user', { detail: null }));
     document.getElementById('email').value = '';
     document.getElementById('username').value = '';
     document.getElementById('project').innerHTML = '';
@@ -167,11 +291,36 @@ function clearUserInfo() {
     sampleTypeOptions = [];
 }
 
-async function setProject() {
-    const project = document.getElementById('project').value;
-    await api('/api/user/project', 'POST', { project });
-    await loadSampleTypes();
+async function setProject(nextProject) {
+    const projectSelect = document.getElementById('project');
+    const previous = currentUserState?.selected_project || '';
+    const project = typeof nextProject === 'string' ? nextProject : (projectSelect ? projectSelect.value : '');
+    const epoch = ++userStateEpoch;
+    if (projectSelect && projectSelect.value !== project) {
+        projectSelect.value = project;
+    }
+    try {
+        const res = await api('/api/user/project', 'POST', { project });
+        if (epoch !== userStateEpoch) return;
+        if (projectSelect && Array.from(projectSelect.options).some(o => o.value === project)) {
+            projectSelect.value = project;
+        }
+        const updatedUser = res?.user || (currentUserState ? { ...currentUserState, selected_project: project } : null);
+        if (updatedUser) {
+            currentUserState = updatedUser;
+            window.__crucibleUser = updatedUser;
+            window.dispatchEvent(new CustomEvent('crucible:user', { detail: updatedUser }));
+        }
+        await loadSampleTypes();
+    } catch (e) {
+        if (projectSelect && Array.from(projectSelect.options).some(o => o.value === previous)) {
+            projectSelect.value = previous;
+        }
+        if (typeof nextProject === 'string') throw e;
+        showAlert('error', e.message);
+    }
 }
+window.setProject = setProject;
 
 // ========== Generic Field Reset ==========
 
@@ -263,3 +412,116 @@ function initSampleTypeTypeahead() {
 }
 
 document.addEventListener('DOMContentLoaded', initSampleTypeTypeahead);
+
+// ========== Upload Tab Guard & Single Progress Helpers ==========
+
+let _activeUploadGuards = 0;
+
+function _onUploadBeforeUnload(event) {
+    if (_activeUploadGuards > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', _onUploadBeforeUnload);
+}
+
+function beginUploadTabGuard() {
+    _activeUploadGuards += 1;
+    let released = false;
+    return function release() {
+        if (!released) {
+            released = true;
+            _activeUploadGuards = Math.max(0, _activeUploadGuards - 1);
+        }
+    };
+}
+
+function renderSingleUploadProgress(containerEl, opts = {}) {
+    if (!containerEl) {
+        return {
+            update: () => {},
+            hideNotice: () => {},
+        };
+    }
+    const initialLabel = opts.label || 'Uploading...';
+    const initialDetail = opts.detail || '';
+
+    containerEl.innerHTML = `
+        <div class="upload-active-notice">
+            Upload in progress -- please do not close or refresh this browser tab until the upload is finished.
+        </div>
+        <div class="upload-step is-active">
+            <div class="upload-step-header">
+                <div>
+                    <span class="upload-step-label"></span>
+                    <div class="upload-step-detail"></div>
+                </div>
+                <span class="upload-step-pct">0%</span>
+            </div>
+            <div class="upload-step-bar">
+                <div class="upload-step-bar-fill is-active" style="width: 0%;"></div>
+            </div>
+        </div>
+    `;
+
+    const noticeEl = containerEl.querySelector('.upload-active-notice');
+    const stepEl = containerEl.querySelector('.upload-step');
+    const labelEl = containerEl.querySelector('.upload-step-label');
+    const detailEl = containerEl.querySelector('.upload-step-detail');
+    const pctEl = containerEl.querySelector('.upload-step-pct');
+    const fillEl = containerEl.querySelector('.upload-step-bar-fill');
+
+    if (labelEl) labelEl.textContent = initialLabel;
+    if (detailEl) detailEl.textContent = initialDetail;
+
+    try {
+        containerEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    } catch {
+        // Ignore scroll errors in older/test environments
+    }
+
+    const hideNotice = () => {
+        if (noticeEl) {
+            noticeEl.style.display = 'none';
+        }
+    };
+
+    return {
+        hideNotice,
+        update({ label, detail, percent, isDone }) {
+            const clamped = Math.max(0, Math.min(100, Math.round(percent ?? 0)));
+            if (label !== undefined && labelEl) {
+                labelEl.textContent = label;
+            }
+            if (detail !== undefined && detailEl) {
+                detailEl.textContent = detail;
+            }
+            if (pctEl) {
+                pctEl.textContent = `${clamped}%`;
+            }
+            if (fillEl) {
+                fillEl.style.width = `${clamped}%`;
+                if (isDone) {
+                    fillEl.classList.add('is-done');
+                    fillEl.classList.remove('is-active');
+                } else {
+                    fillEl.classList.remove('is-done');
+                    fillEl.classList.add('is-active');
+                }
+            }
+            if (stepEl) {
+                if (isDone) {
+                    stepEl.classList.remove('is-active');
+                } else {
+                    stepEl.classList.add('is-active');
+                }
+            }
+            if (isDone) {
+                hideNotice();
+            }
+        },
+    };
+}

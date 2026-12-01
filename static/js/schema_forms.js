@@ -9,6 +9,7 @@ let linkedSample = null;
 
 document.addEventListener('DOMContentLoaded', async () => {
     resetSampleTimestamp();
+    populatePrinterSelect('printer-name');
     await loadUserState();
     await loadSchemas();
 });
@@ -283,7 +284,7 @@ async function submitSchemaForm(event) {
             : `Dataset: ${result.dataset_id}`;
         document.getElementById('created-dataset').classList.remove('hidden');
         renderSchemaForm();
-        showAlert('success', `Created dataset: ${result.dataset_name}`);
+        showAlert('success', `Created dataset: ${result.dataset_name}`, { linkUrl: hubDatasetUrl(result.dataset_id) });
     } catch (error) {
         showAlert('error', error.message);
     } finally {
@@ -370,7 +371,7 @@ async function createSample(event) {
 async function printLinkedSample() {
     const printer = document.getElementById('printer-name').value.trim();
     if (!printer) {
-        showAlert('error', 'Enter a printer name');
+        showAlert('error', 'Select a printer');
         return;
     }
     if (!linkedSample) {

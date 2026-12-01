@@ -11,9 +11,13 @@ wheels/
 .venv
 data/
 log/
-=======
-*.pyc
-log/
 .env
 .DS_Store
 .vscode/
+
+# Frontend build
+node_modules/
+static/dist/
+
+# Local GDS / chip-map inputs
+chipmap_inputs/

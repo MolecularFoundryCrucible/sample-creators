@@ -41,11 +41,11 @@ RGA_POSITIONS = [f"{row}{col}" for row in "ABCDEF" for col in range(1, 7)]
 COORDS_FILE = "coords_36sample.txt"
 
 # BARCODE PRINTING
-# "printers" is the allowlist: a print request naming anything else is rejected.
-# The list is never sent to the browser — users type the name of the printer they are at.
+# The print page's dropdown is populated live from crucible-api's GET /print/printers
+# (routes/shared.py::list_printers()), so there is no local allowlist of printer names here
+# anymore — a static list just went stale against the real fleet.
 PRINT_CONFIG = {
     "printer_topic_prefix": "crucible-printer",
-    "printers": ["ucd1", "b30-113", "b67-1202", "print1"],
     # A batch is published synchronously, so max_batch * print_delay_s is the worst-case
     # request duration. Keep the product well under any proxy timeout.
     "max_batch": 100,
@@ -105,7 +105,7 @@ SPUTTER_TOOLS = {
         "nav_label": "B30 AJA Sputter",
         "page_title": "B30 - AJA Sputter Tool Data Entry and Logbook",
         "card_description": "Look up or create samples by barcode and upload AJA sputtering deposition parameters to Crucible.",
-        "instrument_name": "b30 - aja sputter tool",
+        "instrument_mfid": "0tfn1vtxesrdn000waaft9ntrg",  # b30 - aja sputter tool (prod MFID)
         "calibration_sample_id": "0tgfny1b35rwd000x35nr7a9d8",
         "printer_name": "crucible-printer/b30-113",
         "dataset_type": "Sputtering Parameters",
@@ -117,7 +117,7 @@ SPUTTER_TOOLS = {
         "nav_label": "B30 KJLesker Sputter",
         "page_title": "B30 - KJLesker Sputter Tool Data Entry and Logbook",
         "card_description": "Look up or create samples by barcode and upload KJLesker sputtering deposition parameters to Crucible.",
-        "instrument_name": "b30 - kjlesker sputter tool",
+        "instrument_mfid": "0tkvnt23hdz2b000hd0gbjj3g0",  # b30 - kjlesker sputter tool (prod MFID)
         "calibration_sample_id": "",  # TODO: Crucible ID of the KJLesker calibration sample
         "printer_name": "crucible-printer/b30-113",
         "dataset_type": "Sputtering Parameters",
@@ -137,7 +137,7 @@ EBEAM_TARGET_MATERIAL_OPTIONS = [
 B30_EBEAM_CONFIG = {
     "dataset_type": "E-beam Evaporation Parameters",
     "measurement": "E-beam Evaporation",
-    "instrument_name": "b30 - ebeam evaporator",
+    "instrument_mfid": "0tkvnttwxntbz000bzd7s875j0",  # b30 - ebeam evaporator (prod MFID)
     "printer_name": "crucible-printer/b30-113",
     # Fields shown on the upload form. To add/remove fields, edit this list.
     # Each entry: {"key": used in Crucible metadata, "label": shown to user, "type": html input type}
@@ -154,9 +154,9 @@ B30_EBEAM_CONFIG = {
 
 # B30 SEM CONFIG
 B30_SEM_CONFIG = {
-    "dataset_name_prefix": "SEM Images for",
+    "dataset_label": "SEM",  # dataset names: <timestamp>_SEM_on_<sample>
     "dataset_type": "SEM Images",
-    "instrument_name": "b30 - FEI SEM",
+    "instrument_mfid": "0tkadnh6g9zys00089c7g5ycmg",  # b30 - FEI SEM (prod MFID)
     "measurement": "Scanning electron microscope",
     "printer_name": "crucible-printer/b30-122",
     # Fields shown on the upload form. To add/remove fields, edit this list.
@@ -175,3 +175,170 @@ B30_SEM_CONFIG = {
         {"key": "comment",          "label": "Comment",               "type": "text"},
     ],
 }
+
+# B30 RAMAN CONFIG (Horiba LabRAM, LabSpec 6 .ngs single spectra)
+# Field keys and number/string types match crucible-ingestion's HoribaNgsIngestor, which fills
+# in anything left empty; values entered here win over ingested ones.
+B30_RAMAN_CONFIG = {
+    "dataset_label": "Raman",  # dataset names: <timestamp>_Raman_on_<sample> (or <timestamp>_Raman_<file> without sample)
+    "dataset_type": "Raman Spectrum",
+    "instrument_mfid": "0tqp46b2ess53000qg1b1t4scm",  # B30 - Horiba Labram Raman (prod MFID)
+    "measurement": "Raman spectroscopy",
+    "printer_name": "crucible-printer/b30-122",
+    "ingestion_class": "HoribaNgsIngestor",
+    "sample_optional": True,
+    "dataset_fields": [
+        {"key": "laser_wavelength_nm", "label": "Laser (nm)", "type": "number", "as_number": True},
+        {"key": "exposure_time_s", "label": "Exposure (s)", "type": "number", "as_number": True},
+        {"key": "accumulation", "label": "Accumulation", "type": "text"},
+        {"key": "grating", "label": "Grating", "type": "text"},
+        {"key": "objective", "label": "Objective", "type": "text"},
+        {"key": "raman_shift_range_cm-1", "label": "Raman shift range (1/cm)", "type": "range"},
+        {"key": "comment", "label": "Comment", "type": "text"},
+    ],
+}
+
+# B30 XPS CONFIG (Kratos Axis Ultra / Vision .kal spectra)
+# Field keys and number/string types match crucible-ingestion's KratosXpsIngestor, which fills
+# in anything left empty; values entered here win over ingested ones.
+B30_XPS_CONFIG = {
+    "dataset_label": "XPS",  # dataset names: <timestamp>_XPS_on_<sample> (or <timestamp>_XPS_<file> without sample)
+    "dataset_type": "XPS Spectrum",
+    "instrument_mfid": "0tqx1eq8b5t8h000y3zm23mwmw",  # B30 XPS (prod MFID)
+    "measurement": "XPS",
+    "printer_name": "crucible-printer/b30-122",
+    "ingestion_class": "KratosXpsIngestor",
+    "sample_optional": True,
+    "dataset_fields": [
+        {"key": "anode_material", "label": "Anode material", "type": "text"},
+        {"key": "photon_energy_eV", "label": "Photon energy (eV)", "type": "number", "as_number": True},
+        {"key": "anode_voltage_V", "label": "Anode voltage (V)", "type": "number", "as_number": True},
+        {"key": "emission_current_A", "label": "Emission current (A)", "type": "number", "as_number": True},
+        {"key": "stage_position_name", "label": "Stage position", "type": "text"},
+        {"key": "technique", "label": "Technique", "type": "text"},
+        {"key": "comment", "label": "Comment", "type": "text"},
+    ],
+}
+
+# TEM SESSION UPLOADERS (B67 m3-Microscope + NCEM TEMs)
+TEM_ACCEPTABLE_FILE_TYPES = [
+    ".bcf",
+    ".bmp",
+    ".csv",
+    ".dm3",
+    ".dm4",
+    ".emd",
+    ".h5",
+    ".jpeg",
+    ".mrc",
+    ".mtd",
+    ".png",
+    ".ser",
+    ".tif",
+    ".txt",
+    ".xls",
+]
+
+TEM_SESSION_TOOLS = {
+    "m3_microscope": {
+        "division": "b67",
+        "order": 290,
+        "url_prefix": "/m3-microscope",
+        "nav_label": "Imaging - m3-Microscope",
+        "card_title": "Imaging - m3-Microscope",
+        "card_description": "Upload m3-Microscope session folders and link child datasets to Crucible.",
+        "instrument_id": "m3-microscope",
+        "instrument_mfid": "0tmz7kb6qdwfs000cyevpp43vc",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "team05": {
+        "division": "ncem",
+        "order": 300,
+        "url_prefix": "/team05",
+        "nav_label": "TEAM 0.5",
+        "card_title": "TEAM 0.5",
+        "card_description": "Upload TEAM 0.5 TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "team05",
+        "instrument_mfid": "0szb5en16nxdk000dcd8a1wt2w",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "team1": {
+        "division": "ncem",
+        "order": 310,
+        "url_prefix": "/team1",
+        "nav_label": "TEAM I",
+        "card_title": "TEAM I",
+        "card_description": "Upload TEAM I TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "team01",
+        "instrument_mfid": "0tbrbfgg2sstf000jk1bwhcvw8",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "themis": {
+        "division": "ncem",
+        "order": 320,
+        "url_prefix": "/themis",
+        "nav_label": "ThemIS",
+        "card_title": "ThemIS",
+        "card_description": "Upload ThemIS TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "themis",
+        "instrument_mfid": "0t6k7ms7r5zak000bwynwcfacr",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "titanx": {
+        "division": "ncem",
+        "order": 330,
+        "url_prefix": "/titanx",
+        "nav_label": "TitanX",
+        "card_title": "TitanX",
+        "card_description": "Upload TitanX TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "titanx",
+        "instrument_mfid": "0sh6zrzxhnz8k000k7pwq0s2t8",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "f200": {
+        "division": "ncem",
+        "order": 340,
+        "url_prefix": "/f200",
+        "nav_label": "F200",
+        "card_title": "F200",
+        "card_description": "Upload F200 TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "f200",
+        "instrument_mfid": "0tkkpbc07sv6z000x7b2f1bgs0",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+    "spectre": {
+        "division": "ncem",
+        "order": 350,
+        "url_prefix": "/spectre",
+        "nav_label": "Spectre",
+        "card_title": "Spectre",
+        "card_description": "Upload Spectre TEM session folders and link child datasets to Crucible.",
+        "instrument_id": "spectre",
+        "instrument_mfid": "0tf06pwcg9ymf00014jzj3rzs8",
+        "ingestor": "",
+        "default_printer": "",
+        "acceptable_file_types": TEM_ACCEPTABLE_FILE_TYPES,
+    },
+}
+
+# HOME PAGE AND NAVIGATION
+# The home page lists divisions; each division page lists its tools. The nav is built from
+# the same data. A division without tools is hidden. create_app() validates this at startup.
+DIVISIONS = [
+    {"key": "als", "label": "ALS", "description": "Advanced Light Source beamline samples: GIWAXS bars and RGA carriers."},
+    {"key": "b30", "label": "B30", "description": "Building 30 deposition, spectroscopy, microscopy, electrochemistry, electrolyte and data entry tools."},
+    {"key": "b67", "label": "B67", "description": "Building 67 synthesis, fabrication, microscopy and SpinBot tools."},
+    {"key": "ncem", "label": "NCEM", "badge": "Test Mode", "description": "National Center for Electron Microscopy session upload tools."},
+]
