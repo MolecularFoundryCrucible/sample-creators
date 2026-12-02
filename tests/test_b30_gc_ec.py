@@ -406,10 +406,12 @@ class B30GcEcTests(unittest.TestCase):
 
     # calibration
 
-    def calibration(self, name, timestamp, instrument=INSTRUMENT_MFID, project_id="proj-2"):
+    def calibration(self, name, timestamp, instrument=INSTRUMENT_MFID, project_id="proj-2",
+                    measurement="Gas Chromatography", data_type="Calibration"):
+        # Shaped like production's calibration: GC measurement, data_type "Calibration".
         return cruc_client.datasets.create(Dataset(
             dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=instrument,
-            measurement="Calibration", timestamp=timestamp,
+            measurement=measurement, data_type=data_type, timestamp=timestamp,
         ))["dataset_mfid"]
 
     def test_confirm_links_the_calibration_in_force_when_the_run_was_measured(self):
@@ -432,6 +434,18 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(self.store["datasets"][gc_dsid]["scientific_metadata"]["calibration_dataset_mfid"], in_force)
         # Only the GC dataset is calibrated; the parent and EC datasets are not linked to it.
         self.assertEqual([c for p, c in self.store["dataset_links"] if p == in_force], [gc_dsid])
+
+    def test_a_dataset_with_measurement_calibration_also_counts(self):
+        cal = self.calibration("by measurement", "2026-01-20T09:00:00", measurement="Calibration", data_type=None)
+        self.calibration("ordinary GC run", "2026-01-25T09:00:00", data_type="GC Peak Table")
+        data = self.confirm(self.materials()).get_json()
+        self.assertEqual(data["calibration"]["dataset_mfid"], cal)
+
+    def test_set_status_never_treats_a_calibration_as_a_gc_set(self):
+        cal = self.calibration("a", "2026-01-20T09:00:00", project_id="proj-1")
+        self.store["datasets"][cal]["scientific_metadata"] = {"gc_set": {"first_run": "run1"}}
+        result = self.status([self.set_payload("a", {"a_FID.LOG": "1" * 64})])
+        self.assertEqual(result["a"]["status"], "new")
 
     def test_confirm_reports_when_no_calibration_precedes_the_run(self):
         self.calibration("later", "2026-02-01T09:00:00")

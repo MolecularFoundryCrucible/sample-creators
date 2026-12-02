@@ -208,11 +208,17 @@ def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_
             raise
 
 
-# GC calibrations of this instrument are datasets with this measurement value. Each GC dataset
-# is linked to the calibration in force when it was measured: the newest calibration whose
-# timestamp is at or before the GC dataset's (first injection) timestamp.
-CALIBRATION_MEASUREMENT = "Calibration"
+# GC calibrations of this instrument are datasets with data_type "Calibration" (their
+# measurement is "Gas Chromatography", like ordinary runs); measurement "Calibration" is
+# accepted too. Each GC dataset is linked to the calibration in force when it was measured:
+# the newest calibration whose timestamp is at or before the GC dataset's (first injection)
+# timestamp.
+CALIBRATION_LABEL = "Calibration"
 CALIBRATION_METADATA_KEY = "calibration_dataset_mfid"
+
+
+def _is_calibration(ds: dict) -> bool:
+    return CALIBRATION_LABEL in (ds.get("data_type"), ds.get("measurement"))
 
 
 def _calibration_time(ds: dict):
@@ -228,13 +234,14 @@ def _calibration_for(gc_timestamp) -> dict | None:
     measured = parse_ts(gc_timestamp)
     if measured == parse_ts(None):
         return None
-    calibrations = cruc_client.datasets.list(
-        instrument_mfid=instrument_mfid(INSTRUMENT_MFID), measurement=CALIBRATION_MEASUREMENT, limit=None,
-    ) or []
+    inst = instrument_mfid(INSTRUMENT_MFID)
+    found: dict[str, dict] = {}
+    for label_field in ("data_type", "measurement"):
+        for ds in cruc_client.datasets.list(instrument_mfid=inst, limit=None, **{label_field: CALIBRATION_LABEL}) or []:
+            if ds.get("unique_id") and _is_calibration(ds):
+                found[ds["unique_id"]] = ds
     best = None
-    for ds in calibrations:
-        if ds.get("measurement") != CALIBRATION_MEASUREMENT or not ds.get("unique_id"):
-            continue
+    for ds in found.values():
         when = _calibration_time(ds)
         if when <= measured and (best is None or when > _calibration_time(best)):
             best = ds
@@ -436,7 +443,9 @@ def _project_gc_datasets(project_id: str) -> list[dict]:
     gc = []
     for ds in datasets:
         ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
-        if ds.get("measurement") == GC_MEASUREMENT and ds_proj == project_id and ds.get("unique_id"):
+        # Calibrations share the GC measurement but are never a GC set.
+        if (ds.get("measurement") == GC_MEASUREMENT and ds_proj == project_id and ds.get("unique_id")
+                and not _is_calibration(ds)):
             gc.append(ds)
     return sorted(gc, key=lambda d: str(d.get("modification_time") or d.get("timestamp") or ""), reverse=True)
 
