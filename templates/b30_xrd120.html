@@ -45,7 +45,9 @@
         </div>
         <p id="xrd-folder-status" class="help-text"></p>
 
-        <div id="xrd-table-wrap" class="hidden" style="overflow:auto;">
+        <!-- No overflow scrolling here: it would clip the sample autofill dropdown, and the
+             columns wrap so the Hub link under each file name stays in view. -->
+        <div id="xrd-table-wrap" class="hidden">
             <table id="xrd-table" class="preview-table" style="width:100%;">
                 <thead>
                     <tr>
@@ -55,7 +57,7 @@
                         <th>Axis</th>
                         <th>Range (°)</th>
                         <th>Optics</th>
-                        <th style="min-width:300px;">Sample (barcode or name)</th>
+                        <th style="min-width:260px;">Sample (type to search, or barcode)</th>
                         <th>Status</th>
                     </tr>
                 </thead>
