@@ -76,6 +76,11 @@ describe("gcSetDatasetName", () => {
   it("only drops the last detector token", () => {
     expect(gcSetDatasetName("FID_cal_FID.LOG")).toBe("FID_cal")
   })
+
+  it("uses the folder name for logs named only by detector", () => {
+    expect(gcSetDatasetName("FID.log", "gc/run_03")).toBe("run_03")
+    expect(gcSetDatasetName("FID.log")).toBe("")
+  })
 })
 
 describe("planGcSets", () => {
@@ -156,15 +161,81 @@ describe("planGcSets", () => {
     ])
   })
 
-  it("refuses to match a file name that occurs twice in the folder", async () => {
+  it("prefers the file next to the logs when a name occurs in several folders", async () => {
     const plan = await planGcSets([
       input("a/s_FID.LOG", logText([fidLine("s_FID01")])),
       input("a/s_TCD.LOG", logText([tcdLine("s_TCD01")])),
       input("a/s_FID01.ASC"),
       input("b/s_FID01.ASC"),
     ])
+    expect(plan.sets[0].ascFiles.map((a) => a.relativePath)).toEqual(["a/s_FID01.ASC"])
+    expect(plan.sets[0].missingAsc).toEqual(["s_TCD01.ASC"])
+    expect(plan.unmatched.map((u) => [u.input.relativePath, u.reason])).toEqual([
+      ["b/s_FID01.ASC", "not referenced by any GC log pair"],
+    ])
+  })
+
+  it("refuses two files with the same name in one folder", async () => {
+    const plan = await planGcSets([
+      input("a/s_FID.LOG", logText([fidLine("s_FID01")])),
+      input("a/s_TCD.LOG", logText([tcdLine("s_TCD01")])),
+      input("a/s_FID01.ASC"),
+      input("a/S_FID01.asc"),
+    ])
     expect(plan.sets[0].ascFiles).toEqual([])
-    expect(plan.sets[0].missingAsc).toEqual(["s_FID01.ASC", "s_TCD01.ASC"])
-    expect(plan.unmatched.map((u) => u.input.relativePath)).toEqual(["a/s_FID01.ASC", "b/s_FID01.ASC"])
+    expect(plan.unmatched.map((u) => u.reason)).toEqual([
+      "2 files in one folder are named s_FID01.ASC",
+      "2 files in one folder are named S_FID01.asc",
+    ])
+  })
+
+  it("pairs logs named only FID/TCD per run folder and names each set after its folder", async () => {
+    const plan = await planGcSets([
+      input("gc/run_03/FID.log", logText([fidLine("r3_FID01")])),
+      input("gc/run_03/TCD.log", logText([tcdLine("r3_TCD01")])),
+      input("gc/run_03/r3_FID01.ASC"),
+      input("gc/run_04/FID.log", logText([fidLine("r4_FID01")])),
+      input("gc/run_04/TCD.log", logText([tcdLine("r4_TCD01")])),
+      input("gc/20260924_ControlFile_Tobi.CON", conText("x", "y")),
+    ])
+    expect(plan.sets.map((s) => s.datasetName)).toEqual(["run_03", "run_04"])
+    expect(plan.sets.map((s) => s.fidLog.relativePath)).toEqual(["gc/run_03/FID.log", "gc/run_04/FID.log"])
+    expect(names(plan.sets[0].ascFiles)).toEqual(["r3_FID01.ASC"])
+    // The one control file in the parent folder is found for both sets.
+    for (const set of plan.sets) expect(names(set.controlFiles)).toEqual(["20260924_ControlFile_Tobi.CON"])
+    expect(plan.unmatched).toEqual([])
+  })
+
+  it("names detector-only logs at the top of the selection GC and warns", async () => {
+    const plan = await planGcSets([
+      input("FID.LOG", logText([fidLine("t_FID01")])),
+      input("TCD.LOG", logText([tcdLine("t_TCD01")])),
+    ])
+    expect(plan.sets[0].datasetName).toBe("GC")
+    expect(plan.sets[0].warnings.some((w) => w.includes("named only by detector"))).toBe(true)
+  })
+
+  it("warns when a referenced control file exists only in several other folders", async () => {
+    const plan = await planGcSets([
+      input("a/s_FID.LOG", logText([fidLine("s_FID01")])),
+      input("a/s_TCD.LOG", logText([tcdLine("s_TCD01")])),
+      input("b/20260924_ControlFile_Tobi.CON", conText("x", "y")),
+      input("c/20260924_ControlFile_Tobi.CON", conText("x", "y")),
+    ])
+    expect(plan.sets[0].controlFiles).toEqual([])
+    expect(plan.sets[0].warnings).toContain("several folders contain 20260924_ControlFile_Tobi.CON; put it next to the logs")
+  })
+
+  it("warns about two sets with the same name", async () => {
+    const plan = await planGcSets([
+      input("x/run/FID.log", logText([fidLine("a_FID01")])),
+      input("x/run/TCD.log", logText([tcdLine("a_TCD01")])),
+      input("y/run/FID.log", logText([fidLine("b_FID01")])),
+      input("y/run/TCD.log", logText([tcdLine("b_TCD01")])),
+    ])
+    expect(plan.sets.map((s) => s.datasetName)).toEqual(["run", "run"])
+    for (const set of plan.sets) {
+      expect(set.warnings).toContain("another set in this selection is also named run; rename one in the preview")
+    }
   })
 })

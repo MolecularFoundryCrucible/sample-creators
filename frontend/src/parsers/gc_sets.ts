@@ -100,41 +100,66 @@ export function readControlFileLogNames(text: string): string[] {
   return names
 }
 
-/** The dataset name for a log pair: the FID log's stem without the detector token. */
-export function gcSetDatasetName(fidLogName: string): string {
-  const { stem } = splitExt(fidLogName)
-  const name = stem.replace(DETECTOR_TOKEN, "\u0000").replace(/[\s_-]*\u0000[\s_-]*/, "_")
-  return name.replace(/^_+|_+$/g, "") || stem
+/** The folder part of a relative path ("" for a file at the top of the selection). */
+export function pathDirname(path: string | undefined): string {
+  const parts = (path || "").trim().split(/[\\/]/).filter(Boolean)
+  return parts.slice(0, -1).join("/")
 }
 
 /**
- * Groups the folder's files into GC sets. Only .LOG and .CON files are read; the
- * chromatogram exports are matched by name.
+ * The dataset name for a log pair: the FID log's stem without the detector token. Logs named
+ * only by detector ("FID.LOG") take their folder's name instead; "" when there is none.
+ */
+export function gcSetDatasetName(fidLogName: string, folder = ""): string {
+  const { stem } = splitExt(fidLogName)
+  const name = stem.replace(DETECTOR_TOKEN, "\u0000").replace(/[\s_-]*\u0000[\s_-]*/, "_")
+  return name.replace(/^_+|_+$/g, "") || pathBasename(folder)
+}
+
+/**
+ * Groups the selected files into GC sets. Only .LOG and .CON files are read; the
+ * chromatogram exports are matched by name. A set's logs are paired within one folder, and
+ * its control file and chromatograms are looked up in that folder first, then anywhere in
+ * the selection when the name is unique there.
  */
 export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan<T>> {
   const files = inputs.filter((input) => !OS_JUNK.has(lower(input.name)) && !input.name.startsWith("._"))
   const unmatched: GcSetPlan<T>["unmatched"] = []
+  const dirOf = (input: GcFileInput<T>) => pathDirname(input.relativePath)
 
-  // Matching is by file name, so a name that occurs twice (in subfolders) is ambiguous.
-  const byName = new Map<string, GcFileInput<T>[]>()
+  // Two files with the same name in the same folder can't be told apart.
+  const byDir = new Map<string, Map<string, GcFileInput<T>[]>>()
   for (const input of files) {
-    const key = lower(input.name)
-    byName.set(key, [...(byName.get(key) || []), input])
+    const dir = byDir.get(dirOf(input)) || new Map<string, GcFileInput<T>[]>()
+    dir.set(lower(input.name), [...(dir.get(lower(input.name)) || []), input])
+    byDir.set(dirOf(input), dir)
   }
-  const unique = new Map<string, GcFileInput<T>>()
-  for (const [key, group] of byName) {
-    if (group.length === 1) {
-      unique.set(key, group[0])
-    } else {
-      for (const input of group) {
-        unmatched.push({ input, reason: `${group.length} files in the folder are named ${input.name}` })
+  const usable: GcFileInput<T>[] = []
+  const byName = new Map<string, GcFileInput<T>[]>()
+  for (const dir of byDir.values()) {
+    for (const group of dir.values()) {
+      if (group.length > 1) {
+        for (const input of group) {
+          unmatched.push({ input, reason: `${group.length} files in one folder are named ${input.name}` })
+        }
+        continue
       }
+      usable.push(group[0])
+      byName.set(lower(group[0].name), [...(byName.get(lower(group[0].name)) || []), group[0]])
     }
   }
-  const ofExt = (ext: string) => [...unique.values()].filter((f) => splitExt(f.name).ext === ext)
+  const ofExt = (ext: string) => usable.filter((f) => splitExt(f.name).ext === ext)
+  // The file `name` next to the logs in `dir`, else the only file of that name anywhere.
+  const lookup = (name: string, dir: string): { input?: GcFileInput<T>; ambiguous?: boolean } => {
+    const local = byDir.get(dir)?.get(lower(name))
+    if (local && local.length === 1) return { input: local[0] }
+    const anywhere = byName.get(lower(name)) || []
+    if (anywhere.length === 1) return { input: anywhere[0] }
+    return { ambiguous: anywhere.length > 1 }
+  }
 
-  // Pair FID/TCD logs whose names match apart from the detector token.
-  const pairs = new Map<string, { fid?: GcFileInput<T>; tcd?: GcFileInput<T>; extra: GcFileInput<T>[] }>()
+  // Pair FID/TCD logs of one folder whose names match apart from the detector token.
+  const pairs = new Map<string, { dir: string; fid?: GcFileInput<T>; tcd?: GcFileInput<T>; extra: GcFileInput<T>[] }>()
   for (const log of ofExt("log")) {
     const { stem } = splitExt(log.name)
     const token = DETECTOR_TOKEN.exec(stem)
@@ -142,8 +167,8 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
       unmatched.push({ input: log, reason: "log name has no FID or TCD detector token" })
       continue
     }
-    const key = lower(stem.replace(DETECTOR_TOKEN, "\u0000"))
-    const pair = pairs.get(key) || { extra: [] }
+    const key = `${dirOf(log)}\u0001${lower(stem.replace(DETECTOR_TOKEN, "\u0000"))}`
+    const pair = pairs.get(key) || { dir: dirOf(log), extra: [] }
     const slot = token[1].toUpperCase() === "FID" ? "fid" : "tcd"
     if (pair[slot]) pair.extra.push(log)
     else pair[slot] = log
@@ -186,13 +211,18 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
     const missingControlFiles: string[] = []
     if (referenced.length) {
       for (const name of referenced) {
-        const con = unique.get(lower(name))
-        if (con) setControlFiles.push(con)
-        else missingControlFiles.push(name)
+        const found = lookup(name, pair.dir)
+        if (found.input) setControlFiles.push(found.input)
+        else {
+          missingControlFiles.push(name)
+          if (found.ambiguous) warnings.push(`several folders contain ${name}; put it next to the logs`)
+        }
       }
     } else {
       const logNames = [lower(pair.fid.name), lower(pair.tcd.name)]
-      const writers = controlFiles.filter((con) => logNames.some((n) => controlLogNames.get(con)?.has(n)))
+      const writes = (con: GcFileInput<T>) => logNames.some((n) => controlLogNames.get(con)?.has(n))
+      const local = controlFiles.filter((con) => dirOf(con) === pair.dir && writes(con))
+      const writers = local.length ? local : controlFiles.filter(writes)
       if (writers.length === 1) setControlFiles.push(writers[0])
       else if (writers.length > 1) {
         warnings.push(`several control files write these logs: ${writers.map((c) => c.name).join(", ")}`)
@@ -208,15 +238,20 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
     const ascFiles: GcFileInput<T>[] = []
     const missingAsc: string[] = []
     for (const run of runs) {
-      const asc = unique.get(lower(`${run}.asc`))
-      if (asc) ascFiles.push(asc)
+      const found = lookup(`${run}.asc`, pair.dir)
+      if (found.input) ascFiles.push(found.input)
       else missingAsc.push(`${run}.ASC`)
     }
     if (missingAsc.length) warnings.push(`${missingAsc.length} of ${runs.length} chromatogram (.ASC) files are missing`)
 
+    let datasetName = gcSetDatasetName(pair.fid.name, pair.dir)
+    if (!datasetName) {
+      datasetName = "GC"
+      warnings.push("the logs are named only by detector and sit at the top of the selection; rename the set in the preview")
+    }
     for (const input of [pair.fid, pair.tcd, ...setControlFiles, ...ascFiles]) claimed.add(input)
     sets.push({
-      datasetName: gcSetDatasetName(pair.fid.name),
+      datasetName,
       fidLog: pair.fid,
       tcdLog: pair.tcd,
       controlFiles: setControlFiles,
@@ -228,10 +263,17 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
     })
   }
   sets.sort((a, b) => a.datasetName.localeCompare(b.datasetName, undefined, { numeric: true }))
+  const nameCounts = new Map<string, number>()
+  for (const set of sets) nameCounts.set(lower(set.datasetName), (nameCounts.get(lower(set.datasetName)) || 0) + 1)
+  for (const set of sets) {
+    if ((nameCounts.get(lower(set.datasetName)) || 0) > 1) {
+      set.warnings.push(`another set in this selection is also named ${set.datasetName}; rename one in the preview`)
+    }
+  }
 
   const mptFiles = ofExt("mpt")
   const alreadyListed = new Set(unmatched.map((u) => u.input))
-  for (const input of unique.values()) {
+  for (const input of usable) {
     if (claimed.has(input) || alreadyListed.has(input) || mptFiles.includes(input)) continue
     unmatched.push({ input, reason: "not referenced by any GC log pair" })
   }
