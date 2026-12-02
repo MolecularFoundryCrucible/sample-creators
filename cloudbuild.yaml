@@ -1,7 +1,8 @@
 # One file for prod (trigger on main, defaults below) and staging (trigger on staging, which
 # overrides the substitutions: _SERVICE_NAME=sample-creators-staging,
 # _SCRIPT_NAME=/sample-creators-staging, _CRUCIBLE_API_URL=https://crucible.lbl.gov/testapi-staging,
-# _API_KEY_SECRET=<staging key secret>, _ALS_SAMPLE_TRACKER_ENABLED=false).
+# _API_KEY_SECRET=<staging key secret>, _ALS_SAMPLE_TRACKER_ENABLED=false, and
+# _INSTRUMENT_MFID_OVERRIDES='{"<prod instrument MFID>": "<staging MFID or instrument slug>"}').
 steps:
   # Step 1: Build the Docker image
   - name: 'gcr.io/cloud-builders/docker'
@@ -27,8 +28,9 @@ steps:
       - '--port=5000'
       # Reachable only through crucible.lbl.gov's proxy, never directly at *.run.app.
       - '--ingress=internal'
+      # '^@^' makes '@' the separator: the overrides JSON contains commas.
       - '--set-env-vars'
-      - 'SCRIPT_NAME=${_SCRIPT_NAME},CRUCIBLE_API_URL=${_CRUCIBLE_API_URL},ALS_SAMPLE_TRACKER_ENABLED=${_ALS_SAMPLE_TRACKER_ENABLED}'
+      - '^@^SCRIPT_NAME=${_SCRIPT_NAME}@CRUCIBLE_API_URL=${_CRUCIBLE_API_URL}@ALS_SAMPLE_TRACKER_ENABLED=${_ALS_SAMPLE_TRACKER_ENABLED}@INSTRUMENT_MFID_OVERRIDES=${_INSTRUMENT_MFID_OVERRIDES}'
       - '--set-secrets'
       - >-
         CRUCIBLE_API_KEY=${_API_KEY_SECRET}:latest,
@@ -43,6 +45,7 @@ substitutions:
   _CRUCIBLE_API_URL: 'https://crucible.lbl.gov/api/v4'
   _API_KEY_SECRET: 'crucible_sa_sample_creators_apikey'
   _ALS_SAMPLE_TRACKER_ENABLED: 'true'
+  _INSTRUMENT_MFID_OVERRIDES: '{}'
   _REGION: 'us-central1'
   _IMAGE_PATH: '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${BRANCH_NAME}'
   _SERVICE_URL: 'https://${_SERVICE_NAME}-${PROJECT_NUMBER}.us-central1.run.app'

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import logging
+import threading
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -15,7 +16,7 @@ from config import PRINT_CONFIG
 from crucible import CrucibleClient
 from crucible.config import config as _cruc_config
 from crucible.errors import CrucibleAPIError, NotSignedInError
-from crucible.utils.identifiers import IdentifierNotFoundError
+from crucible.utils.identifiers import IdentifierNotFoundError, is_mfid
 try:
     from crucible.auth.session import carry_sign_in
 except ImportError:
@@ -149,11 +150,25 @@ cruc_client = _DeferredCrucibleClient(
 
 # config.py names instruments by their prod MFID. An environment whose instruments were
 # registered separately (staging) maps prod MFIDs to its own, e.g. '{"<prod>": "<staging>"}'.
+# A value may also be the instrument's slug (instrument_id); it is looked up once.
 _INSTRUMENT_MFID_OVERRIDES = json.loads(os.environ.get("INSTRUMENT_MFID_OVERRIDES") or "{}")
+_RESOLVED_INSTRUMENT_SLUGS = {}
+_resolve_lock = threading.Lock()
 
 
 def instrument_mfid(prod_mfid):
-    return _INSTRUMENT_MFID_OVERRIDES.get(prod_mfid, prod_mfid)
+    override = _INSTRUMENT_MFID_OVERRIDES.get(prod_mfid)
+    if not override:
+        return prod_mfid
+    if is_mfid(override):
+        return override
+    with _resolve_lock:
+        if override not in _RESOLVED_INSTRUMENT_SLUGS:
+            instrument = cruc_client.instruments.get(instrument_id=override, include_owner=False)
+            if not instrument or not instrument.get("unique_id"):
+                raise LookupError(f"Instrument '{override}' (override for {prod_mfid}) was not found")
+            _RESOLVED_INSTRUMENT_SLUGS[override] = instrument["unique_id"]
+        return _RESOLVED_INSTRUMENT_SLUGS[override]
 
 
 shared_bp = Blueprint("shared", __name__)
