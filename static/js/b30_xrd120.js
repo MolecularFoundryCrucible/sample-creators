@@ -91,14 +91,20 @@ function buildRow(row, i) {
     const hint = s && s.sampleName ? `In file: ${s.sampleName}` : 'Barcode or sample name';
     tr.innerHTML = `
         <td><input type="checkbox" class="xrd-include" ${row.include ? 'checked' : ''} ${readable && !locked ? '' : 'disabled'}></td>
-        <td title="${escapeHtml(row.relativePath)}">${escapeHtml(row.relativePath)}</td>
+        <td class="xrd-file-cell" title="${escapeHtml(row.relativePath)}" style="overflow-wrap:anywhere;">
+            <div>${escapeHtml(row.relativePath).replaceAll('/', '/<wbr>')}</div>
+            <div class="xrd-hub-link" style="margin-top:4px;"></div>
+        </td>
         <td style="white-space:nowrap;">${escapeHtml(fmtStart(s))}</td>
         <td>${escapeHtml(s ? s.scanAxis : '')}${s && s.scanCount > 1 ? ` <em>(${s.scanCount} scans)</em>` : ''}</td>
         <td style="white-space:nowrap;">${escapeHtml(fmtRange(s))}</td>
         <td>${escapeHtml(s ? s.optics : '')}</td>
         <td class="xrd-sample-cell">
             <div class="input-row" style="gap:4px;">
-                <input type="text" class="xrd-sample-query" placeholder="${escapeHtml(hint)}" ${locked ? 'disabled' : ''}>
+                <div class="typeahead" style="flex:1 1 auto; min-width:0;">
+                    <input type="text" class="xrd-sample-query" placeholder="${escapeHtml(hint)}" autocomplete="off" style="width:100%;" ${locked ? 'disabled' : ''}>
+                    <div class="typeahead-results xrd-sample-suggest hidden" style="right:auto; min-width:100%; width:max-content; max-width:420px; max-height:260px; overflow-x:hidden;"></div>
+                </div>
                 <button type="button" class="btn btn-primary xrd-sample-lookup" ${locked ? 'disabled' : ''}>Lookup</button>
                 <button type="button" class="btn xrd-sample-apply" title="Use this sample for every row below that has none" ${row.sample && !locked ? '' : 'disabled'}>↓</button>
             </div>
@@ -115,10 +121,11 @@ function buildRow(row, i) {
 
     const query = tr.querySelector('.xrd-sample-query');
     query.value = row.query || '';
-    query.addEventListener('input', () => { row.query = query.value; });
-    const lookup = () => xrdLookupSample(row, tr);
+    const suggest = attachSampleTypeahead(row, tr, query, tr.querySelector('.xrd-sample-suggest'));
+    const lookup = () => { suggest.close(); xrdLookupSample(row, tr); };
     tr.querySelector('.xrd-sample-lookup').addEventListener('click', lookup);
     query.addEventListener('keydown', (e) => {
+        if (suggest.handleKey(e)) return;
         if (e.key === 'Enter') {
             e.preventDefault();
             lookup();
@@ -164,14 +171,110 @@ function renderRowStatus(row, tr) {
     if (row.statusKind === 'error') span.style.color = 'var(--color-error, #c62828)';
     if (row.statusKind === 'done') span.style.color = 'var(--color-success, green)';
     cell.appendChild(span);
+
+    // The Hub link sits under the file name so it is visible without scrolling sideways.
+    const linkEl = tr.querySelector('.xrd-hub-link');
+    linkEl.innerHTML = '';
     if (row.hubUrl && /^(https?:\/\/|\/)/i.test(row.hubUrl)) {
         const a = document.createElement('a');
         a.href = row.hubUrl;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
-        a.textContent = ' Open ↗';
-        cell.appendChild(a);
+        a.style.fontWeight = '600';
+        a.style.wordBreak = 'normal';
+        a.textContent = 'View in Crucible Hub ↗';
+        linkEl.appendChild(a);
     }
+}
+
+// ========== Sample autofill ==========
+
+const SUGGEST_MIN_CHARS = 3;
+const SUGGEST_DELAY_MS = 250;
+
+// Suggests project samples while typing (same search as Lookup). Returns {close, handleKey};
+// handleKey(e) returns true when it consumed the key (arrow navigation, Enter on a suggestion).
+function attachSampleTypeahead(row, tr, input, box) {
+    let timer = null;
+    let seq = 0;
+    let items = [];
+    let active = -1;
+
+    const close = () => {
+        clearTimeout(timer);
+        seq++;
+        items = [];
+        active = -1;
+        box.classList.add('hidden');
+        box.innerHTML = '';
+    };
+    const pick = (sample) => {
+        close();
+        input.value = sample.sample_name;
+        row.query = input.value;
+        selectSample(row, sample);
+    };
+    const highlight = () => {
+        box.querySelectorAll('.typeahead-item').forEach((el, k) => {
+            el.style.background = k === active ? '#edf2f7' : '';
+        });
+    };
+    const render = () => {
+        if (!items.length) {
+            box.innerHTML = '<div class="typeahead-item" style="color:#718096; cursor:default;">No matching samples</div>';
+            box.classList.remove('hidden');
+            return;
+        }
+        box.innerHTML = items.map((s) =>
+            `<button type="button" class="typeahead-item" style="white-space:normal;">${escapeHtml(s.sample_name)}`
+            + `<div style="color:#718096; font-size:12px;">${escapeHtml(s.sample_type || 'sample')} · ${escapeHtml(s.unique_id)}</div></button>`
+        ).join('');
+        box.classList.remove('hidden');
+        box.querySelectorAll('button.typeahead-item').forEach((btn, k) => {
+            // mousedown, so the pick happens before the input loses focus
+            btn.addEventListener('mousedown', (e) => { e.preventDefault(); pick(items[k]); });
+        });
+        highlight();
+    };
+
+    input.addEventListener('input', () => {
+        row.query = input.value;
+        const q = input.value.trim();
+        clearTimeout(timer);
+        if (q.length < SUGGEST_MIN_CHARS) { close(); return; }
+        timer = setTimeout(async () => {
+            const mine = ++seq;
+            try {
+                const res = await api(XRD_API('search-samples'), 'POST', { q });
+                if (mine !== seq) return; // a newer keystroke won
+                items = res.samples || [];
+                active = items.length ? 0 : -1;
+                render();
+            } catch {
+                if (mine === seq) close(); // stay quiet while typing; Lookup reports errors
+            }
+        }, SUGGEST_DELAY_MS);
+    });
+    input.addEventListener('blur', () => setTimeout(close, 150));
+
+    const handleKey = (e) => {
+        if (box.classList.contains('hidden')) return false;
+        if (e.key === 'Escape') { close(); e.preventDefault(); return true; }
+        if (!items.length) return false;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+            highlight();
+            e.preventDefault();
+            return true;
+        }
+        if (e.key === 'Enter' && active >= 0) {
+            e.preventDefault();
+            pick(items[active]);
+            return true;
+        }
+        return false;
+    };
+    return { close, handleKey };
 }
 
 function selectSample(row, sample) {
