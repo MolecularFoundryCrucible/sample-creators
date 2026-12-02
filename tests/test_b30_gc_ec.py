@@ -392,6 +392,21 @@ class B30GcEcTests(unittest.TestCase):
             res = self.client.post("/b30-gc-ec/api/set-status", json=body)
             self.assertEqual(res.status_code, 400, body)
 
+    def test_prepare_preview_finds_a_grown_sets_gc_dataset_by_name_and_first_run(self):
+        # The FID log grew, so its hash matches nothing; the page did not send gc_dsid.
+        dsid = self.gc_dataset("TEST_set", {"TEST_set_FID.LOG": "1" * 64}, first_run="r_FID07")
+        self.gc_dataset("TEST_set", {"x": "2" * 64}, first_run="other_FID01")
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "9" * 64, "set_name": "TEST_set", "first_run": "r_FID07",
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["gc"], {"dsid": dsid, "reused_dataset": True})
+
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "9" * 64, "set_name": "TEST_set", "first_run": "unknown_FID01",
+        })
+        self.assertEqual(res.get_json()["gc"], {"dsid": None, "reused_dataset": False})
+
     def test_prepare_preview_accepts_a_known_gc_dataset_and_checks_it(self):
         dsid = self.gc_dataset("a", {"a_FID.LOG": "1" * 64})
         res = self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_dsid": dsid, **self.materials()})
