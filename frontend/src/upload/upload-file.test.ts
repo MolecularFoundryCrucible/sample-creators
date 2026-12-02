@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("./api", () => ({
   uploadsApi: {
     initiate: vi.fn(),
+    initiateReplace: vi.fn(),
     sign: vi.fn(),
     status: vi.fn(),
     complete: vi.fn(),
@@ -47,6 +48,27 @@ describe("uploadDatasetFile", () => {
     const result = await uploadDatasetFile({ datasetMfid: DATASET, file: new Blob(["hello"]), filename: "a.txt" })
     expect(result).toEqual(RECORD)
     expect(api.sign).not.toHaveBeenCalled()
+  })
+
+  it("replaces an existing file through the replace initiation, then uploads normally", async () => {
+    happySession(4)
+    api.initiateReplace.mockResolvedValue({ state: "uploading", upload_id: "up-r", part_size: 4 })
+    const putPart: PutPart = async () => undefined
+    const result = await uploadDatasetFile({
+      datasetMfid: DATASET,
+      file: new Blob(["0123456789"]),
+      filename: "a.LOG",
+      putPart,
+      resumeStorage: null,
+      replace: { fileMfid: RECORD.mfid, etag: '"v1"' },
+    })
+    expect(result).toEqual(RECORD)
+    expect(api.initiate).not.toHaveBeenCalled()
+    expect(api.initiateReplace).toHaveBeenCalledWith(
+      expect.objectContaining({ dataset_mfid: DATASET, file_mfid: RECORD.mfid, etag: '"v1"', size: 10 }),
+      expect.anything()
+    )
+    expect(api.complete).toHaveBeenCalledWith(expect.objectContaining({ dataset_mfid: DATASET, upload_id: "up-r" }), expect.anything())
   })
 
   it("uploads every part and completes with whole-file checksums", async () => {

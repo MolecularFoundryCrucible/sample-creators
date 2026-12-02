@@ -1,6 +1,7 @@
 // Adapted from crucible-hub src/features/dataset-files/upload-orchestrator.ts at 7ac135b.
-// Changes: talks to this app's /api/uploads routes instead of Hub server functions, no
-// replace-existing-file flow, and the part PUT can be injected for tests.
+// Changes: talks to this app's /api/uploads routes instead of Hub server functions, replaces
+// an existing file only when the caller passes its MFID and ETag, and the part PUT can be
+// injected for tests.
 import {
   computeUploadDigests,
   createUploadPartChecksums,
@@ -136,8 +137,11 @@ export async function uploadDatasetFile(options: {
   signal?: AbortSignal
   putPart?: PutPart
   resumeStorage?: ResumeStorage | null
+  // Replace this existing file of the dataset (same filename) instead of adding a new one.
+  // The ETag is the version the caller decided to replace; a newer version is refused.
+  replace?: { fileMfid: string; etag: string }
 }): Promise<DatasetFile> {
-  const { datasetMfid, file, filename, putPart = putPartWithXhr } = options
+  const { datasetMfid, file, filename, replace, putPart = putPartWithXhr } = options
   const resumeStorage =
     options.resumeStorage !== undefined ? options.resumeStorage : getDefaultResumeStorage()
   const onProgress = options.onProgress ?? (() => undefined)
@@ -148,7 +152,9 @@ export async function uploadDatasetFile(options: {
   if (file.size === 0) throw new Error("Empty files can't be uploaded.")
   if (file.size > MAX_UPLOAD_SIZE) throw new UploadSizeError()
 
-  const storageKey = `crucible_upload_idem:${datasetMfid}:${filename}:${file.size}`
+  const storageKey = replace
+    ? `crucible_upload_idem:replace:${replace.fileMfid}:${replace.etag}:${file.size}`
+    : `crucible_upload_idem:${datasetMfid}:${filename}:${file.size}`
   const readStoredKey = (): string | null => {
     if (!resumeStorage) return null
     try {
@@ -193,10 +199,21 @@ export async function uploadDatasetFile(options: {
 
   const initiateWithStorageGuard = async (key: string) => {
     try {
-      return await uploadsApi.initiate(
-        { dataset_mfid: datasetMfid, filename, size: file.size, idempotency_key: key },
-        signal
-      )
+      return replace
+        ? await uploadsApi.initiateReplace(
+            {
+              dataset_mfid: datasetMfid,
+              file_mfid: replace.fileMfid,
+              etag: replace.etag,
+              size: file.size,
+              idempotency_key: key,
+            },
+            signal
+          )
+        : await uploadsApi.initiate(
+            { dataset_mfid: datasetMfid, filename, size: file.size, idempotency_key: key },
+            signal
+          )
     } catch (error) {
       if (error instanceof HubApiClientError && !error.details.retryable) {
         clearStoredKey()

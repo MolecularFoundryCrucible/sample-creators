@@ -1,24 +1,34 @@
-"""B30 GC-EC tool plugin: Bio-Logic EC-Lab (.mpt) and GC (.log) files with preview review.
+"""B30 GC-EC tool plugin: one GC set per upload plus an optional Bio-Logic EC-Lab (.mpt) file.
 
-Supports interactive metadata preview, material sample MFID resolution
-(anode, cathode, electrolyte), and direct Crucible file upload.
+Each upload is a GC-EC parent dataset with two children: a GC dataset holding one GC set
+(FID/TCD logs, control file, chromatograms) found in a folder, and an optional EC dataset
+holding the .mpt. All three are linked to the upload's samples (primary sample plus anode,
+cathode and electrolyte materials).
 """
 from __future__ import annotations
 
+import logging
+
+from crucible.utils.identifiers import is_mfid
 from flask import Blueprint, jsonify, render_template, request
 
-from routes.shared import cruc_client
+from routes import crucible_api
+from routes.deposition_common import parse_ts
+from routes.shared import cruc_client, instrument_mfid
 from routes.uploader_common import (
     CrossProjectError,
     create_or_update_dataset,
     existing_user_project_dsids,
     hub_dataset_url,
+    list_existing_dataset_filenames,
     lookup_sample_in_project,
     register_common_uploader_routes,
     require_logged_in_user,
     resolve_dsid_for_sha256,
     verify_sample_in_project,
 )
+
+logger = logging.getLogger(__name__)
 
 NAME = "b30_gc_ec"
 KEY = "b30_gc_ec"
@@ -28,7 +38,7 @@ URL_PREFIX = "/b30-gc-ec"
 ENDPOINT = "b30_gc_ec.page"
 NAV_LABEL = "B30 GC-EC"
 CARD_TITLE = "B30 GC / Electrochemistry Upload"
-CARD_DESCRIPTION = "Upload Bio-Logic EC-Lab (.mpt) and GC (.log) files with interactive metadata preview and electrode/electrolyte sample linking."
+CARD_DESCRIPTION = "Upload one GC set (FID/TCD logs, control file, chromatograms) from a folder plus an optional Bio-Logic EC-Lab (.mpt) file, grouped under a GC-EC parent dataset and linked to the electrode/electrolyte samples."
 INSTRUMENT_ID = "gc-b30-001"
 INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
 INGESTOR = ""
@@ -71,29 +81,52 @@ def page():
 register_common_uploader_routes(b30_gc_ec_bp, tool_config=TOOL_CONFIG)
 
 
+MATERIAL_SPECS = (
+    ("anode_material", "Anode Material", "anode_sample_mfid"),
+    ("cathode_material", "Cathode Material", "cathode_sample_mfid"),
+    ("electrolyte", "Electrolyte", "electrolyte_sample_mfid"),
+)
+
+
+def _clean(data: dict, key: str) -> str:
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _gc_dataset_problem(dsid: str, project_id: str) -> str | None:
+    """Why dsid can't be updated as this project's GC dataset, or None if it can."""
+    if not is_mfid(dsid):
+        return "gc_dsid must be a dataset MFID"
+    try:
+        ds = cruc_client.datasets.get(dsid)
+    except Exception:
+        return f"GC dataset '{dsid}' was not found"
+    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+    if ds_proj != project_id:
+        return f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{project_id}'"
+    if ds.get("measurement") != GC_MEASUREMENT:
+        return f"Dataset '{dsid}' is not a GC dataset"
+    return None
+
+
 @b30_gc_ec_bp.route("/api/prepare-preview", methods=["POST"])
 def prepare_preview():
-    """Validate material samples and check SHA-256 reuse. Strictly read-only in Crucible."""
+    """Resolve the optional material samples and existing GC/EC datasets. Strictly read-only.
+
+    One upload is one GC set (one dataset) plus an optional EC (.mpt) dataset. A retried
+    upload reuses its datasets, matched by the SHA-256 of the FID log and of the .mpt.
+    """
     user, err = require_logged_in_user()
     if err:
         return err
     data = request.get_json(silent=True) or {}
-    first_file_sha256 = (data.get("first_file_sha256") or "").strip()
-    anode_mfid = (data.get("anode_sample_mfid") or "").strip()
-    cathode_mfid = (data.get("cathode_sample_mfid") or "").strip()
-    electrolyte_mfid = (data.get("electrolyte_sample_mfid") or "").strip()
 
-    if not anode_mfid or not cathode_mfid or not electrolyte_mfid:
-        return jsonify({"error": "anode_sample_mfid, cathode_sample_mfid, and electrolyte_sample_mfid are required"}), 400
-
+    # Material samples are optional; the ones given must exist in the selected project.
     resolved_materials = {}
-    material_specs = [
-        ("anode_material", "Anode Material", anode_mfid),
-        ("cathode_material", "Cathode Material", cathode_mfid),
-        ("electrolyte", "Electrolyte", electrolyte_mfid),
-    ]
-
-    for key, label, mfid in material_specs:
+    for key, label, field in MATERIAL_SPECS:
+        mfid = _clean(data, field)
+        if not mfid:
+            continue
         sample, s_err = lookup_sample_in_project(
             project_id=user["selected_project"],
             sample_unique_id=mfid,
@@ -107,79 +140,459 @@ def prepare_preview():
             "sample_mfid": sample["unique_id"],
         }
 
+    gc_sha256 = _clean(data, "gc_sha256")
+    ec_sha256 = _clean(data, "ec_sha256")
+    known_gc_dsid = _clean(data, "gc_dsid")
+    if not gc_sha256 and not known_gc_dsid:
+        return jsonify({"error": "gc_sha256 or gc_dsid is required"}), 400
+    if known_gc_dsid:
+        # The set-status check already found this set's GC dataset (an update of a set).
+        problem = _gc_dataset_problem(known_gc_dsid, user["selected_project"])
+        if problem:
+            return jsonify({"error": problem}), 400
     valid_dsids = existing_user_project_dsids(user["orcid"], user["selected_project"])
-    reused_dsid, is_reused = resolve_dsid_for_sha256(first_file_sha256, valid_dsids)
+    if known_gc_dsid:
+        gc_dsid, gc_reused = known_gc_dsid, True
+    else:
+        gc_dsid, gc_reused = resolve_dsid_for_sha256(gc_sha256, valid_dsids)
+    ec_dsid, ec_reused = resolve_dsid_for_sha256(ec_sha256, valid_dsids) if ec_sha256 else (None, False)
+    if gc_reused and ec_reused and gc_dsid == ec_dsid:
+        # A dataset from the earlier combined upload holds both files. GC and EC must be
+        # separate datasets, so start both fresh rather than merging them into it.
+        gc_dsid, gc_reused, ec_dsid, ec_reused = None, False, None, False
+
+    try:
+        calibration = _calibration_summary(_calibration_for(data.get("gc_timestamp")))
+    except Exception as e:
+        logger.warning(f"Failed looking up the GC calibration: {e}")
+        calibration = None
 
     return jsonify({
-        "dsid": reused_dsid,
-        "reused_dataset": is_reused,
+        "calibration": calibration,
+        "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused},
+        "ec": {"dsid": ec_dsid, "reused_dataset": ec_reused} if ec_sha256 else None,
         "resolved_materials": resolved_materials,
     }), 200
 
 
+def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
+    fields = payload.get("dataset_fields") or {}
+    return create_or_update_dataset(
+        orcid=user["orcid"],
+        project_id=user["selected_project"],
+        prod_instrument_mfid=INSTRUMENT_MFID,
+        dsid=_clean(payload, "dsid") or None,
+        dataset_name=fields.get("dataset_name"),
+        measurement=fields.get("measurement"),
+        data_type=fields.get("data_type"),
+        session_name=fields.get("session_name"),
+        timestamp=fields.get("timestamp"),
+        scientific_metadata=payload.get("scientific_metadata") or {},
+        keywords=payload.get("keywords") or [],
+    )
+
+
+PARENT_MEASUREMENT = "GC-EC Experiment"
+PARENT_DATA_TYPE = "GC-EC Set"
+# Upload-level metadata copied from the GC child onto the parent.
+PARENT_METADATA_KEYS = ("anode_material", "cathode_material", "electrolyte", "comments", "gc_set")
+
+
+def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_part_of") -> None:
+    """Link a child under the parent, tolerating a link left by an earlier attempt."""
+    try:
+        cruc_client.datasets.link(parent_mfid, child_mfid, relationship_type=relationship_type)
+    except Exception:
+        children = cruc_client.datasets.list_children(parent_mfid, limit=None) or []
+        if not any(c.get("unique_id") == child_mfid for c in children):
+            raise
+
+
+# GC calibrations of this instrument are datasets with this measurement value. Each GC dataset
+# is linked to the calibration in force when it was measured: the newest calibration whose
+# timestamp is at or before the GC dataset's (first injection) timestamp.
+CALIBRATION_MEASUREMENT = "Calibration"
+CALIBRATION_METADATA_KEY = "calibration_dataset_mfid"
+
+
+def _calibration_time(ds: dict):
+    return parse_ts(ds.get("timestamp") or ds.get("creation_time"))
+
+
+def _calibration_for(gc_timestamp) -> dict | None:
+    """The instrument's calibration in force at gc_timestamp, or None.
+
+    Calibrations can be uploaded late, so they are ordered by their own timestamp (the
+    calibration time), not by upload order; the API cannot sort by timestamp.
+    """
+    measured = parse_ts(gc_timestamp)
+    if measured == parse_ts(None):
+        return None
+    calibrations = cruc_client.datasets.list(
+        instrument_mfid=instrument_mfid(INSTRUMENT_MFID), measurement=CALIBRATION_MEASUREMENT, limit=None,
+    ) or []
+    best = None
+    for ds in calibrations:
+        if ds.get("measurement") != CALIBRATION_MEASUREMENT or not ds.get("unique_id"):
+            continue
+        when = _calibration_time(ds)
+        if when <= measured and (best is None or when > _calibration_time(best)):
+            best = ds
+    return best
+
+
+def _calibration_summary(ds: dict | None) -> dict | None:
+    if not ds:
+        return None
+    return {
+        "dataset_mfid": ds["unique_id"],
+        "dataset_name": ds.get("dataset_name"),
+        "timestamp": ds.get("timestamp") or ds.get("creation_time"),
+        "hub_url": hub_dataset_url(ds["unique_id"]),
+    }
+
+
+def _existing_parent(child_mfids: list[str], project_id: str) -> str | None:
+    """The GC-EC parent of a reused child, so a retry does not create a second parent."""
+    for child in child_mfids:
+        try:
+            parents = cruc_client.datasets.list_parents(child, limit=None) or []
+        except Exception as e:
+            logger.warning(f"Failed listing parents of dataset '{child}': {e}")
+            continue
+        for parent in parents:
+            parent_proj = parent.get("project_id") or (parent.get("project") or {}).get("project_id")
+            if parent.get("measurement") == PARENT_MEASUREMENT and parent_proj == project_id:
+                return parent["unique_id"]
+    return None
+
+
+def _parent_payload(gc: dict, ec: dict | None, dsid: str | None) -> dict:
+    gc_fields = gc.get("dataset_fields") or {}
+    gc_meta = gc.get("scientific_metadata") or {}
+    meta = {k: gc_meta[k] for k in PARENT_METADATA_KEYS if k in gc_meta}
+    meta["children"] = {"gc": gc_fields.get("dataset_name"), "ec": ((ec or {}).get("dataset_fields") or {}).get("dataset_name")}
+    keywords = list(dict.fromkeys([*(gc.get("keywords") or []), *((ec or {}).get("keywords") or [])]))
+    return {
+        "dsid": dsid,
+        "dataset_fields": {
+            "dataset_name": gc_fields.get("dataset_name"),
+            "measurement": PARENT_MEASUREMENT,
+            "data_type": PARENT_DATA_TYPE,
+            "timestamp": gc_fields.get("timestamp"),
+        },
+        "scientific_metadata": meta,
+        "keywords": keywords,
+    }
+
+
 @b30_gc_ec_bp.route("/api/confirm-upload", methods=["POST"])
 def confirm_upload():
-    """Create or update dataset and link material + primary samples."""
+    """Create or update one upload: a GC-EC parent with a GC child and an optional EC child.
+
+    The parent holds no files; the GC set's files go to the GC child and the .mpt to the
+    EC child. All three datasets are linked to every sample of the upload (primary sample
+    and the anode, cathode and electrolyte materials).
+    """
     user, err = require_logged_in_user()
     if err:
         return err
     data = request.get_json(silent=True) or {}
-    dsid = (data.get("dsid") or "").strip() or None
-    dataset_fields = data.get("dataset_fields") or {}
-    scientific_metadata = data.get("scientific_metadata") or {}
-    keywords = data.get("keywords") or []
-    sample_unique_id = (data.get("sample_unique_id") or "").strip()
-    anode_mfid = (data.get("anode_sample_mfid") or "").strip()
-    cathode_mfid = (data.get("cathode_sample_mfid") or "").strip()
-    electrolyte_mfid = (data.get("electrolyte_sample_mfid") or "").strip()
+    gc = data.get("gc")
+    ec = data.get("ec")
+    if not isinstance(gc, dict):
+        return jsonify({"error": "gc is required"}), 400
+    if ec is not None and not isinstance(ec, dict):
+        return jsonify({"error": "ec must be an object"}), 400
 
+    sample_ids = [_clean(data, field) for _, _, field in MATERIAL_SPECS]
+    sample_ids.append(_clean(data, "sample_unique_id"))
+    sample_ids = list(dict.fromkeys(s for s in sample_ids if s))
     try:
-        for mfid in (anode_mfid, cathode_mfid, electrolyte_mfid):
-            if mfid:
-                verify_sample_in_project(mfid, user["selected_project"])
-        if sample_unique_id:
-            verify_sample_in_project(sample_unique_id, user["selected_project"])
+        for mfid in sample_ids:
+            verify_sample_in_project(mfid, user["selected_project"])
     except CrossProjectError as e:
         return jsonify({"error": str(e)}), 403
     except LookupError as e:
         return jsonify({"error": str(e)}), 404
 
+    # The calibration is chosen here from the GC dataset's timestamp, not taken from the browser.
+    gc_timestamp = (gc.get("dataset_fields") or {}).get("timestamp")
     try:
-        final_dsid, reused = create_or_update_dataset(
-            orcid=user["orcid"],
-            project_id=user["selected_project"],
-            prod_instrument_mfid=INSTRUMENT_MFID,
-            dsid=dsid,
-            dataset_name=dataset_fields.get("dataset_name"),
-            measurement=dataset_fields.get("measurement"),
-            data_type=dataset_fields.get("data_type"),
-            session_name=dataset_fields.get("session_name"),
-            scientific_metadata=scientific_metadata,
-            keywords=keywords,
-        )
+        calibration = _calibration_for(gc_timestamp)
+    except Exception as e:
+        logger.warning(f"Failed looking up the GC calibration: {e}")
+        calibration = None
+    if calibration:
+        gc = {**gc, "scientific_metadata": {**(gc.get("scientific_metadata") or {}),
+                                            CALIBRATION_METADATA_KEY: calibration["unique_id"]}}
+
+    results = {}
+    try:
+        for kind, payload in (("gc", gc), ("ec", ec)):
+            if payload is None:
+                continue
+            dsid, reused = _save_dataset(user, payload)
+            results[kind] = {
+                "dataset_mfid": dsid,
+                "reused": reused,
+                "hub_url": hub_dataset_url(dsid),
+                # A retry skips files that an earlier attempt already stored.
+                "existing_filenames": list_existing_dataset_filenames(dsid) if reused else [],
+            }
+        reused_children = [r["dataset_mfid"] for r in results.values() if r["reused"]]
+        parent_dsid = _existing_parent(reused_children, user["selected_project"]) if reused_children else None
+        parent_mfid, parent_reused = _save_dataset(user, _parent_payload(gc, ec, parent_dsid))
+        results["parent"] = {"dataset_mfid": parent_mfid, "reused": parent_reused, "hub_url": hub_dataset_url(parent_mfid)}
     except CrossProjectError as e:
         return jsonify({"error": str(e)}), 403
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": f"Failed saving dataset: {e}", "datasets": results}), 500
 
-    # Link material samples
-    for mfid in (anode_mfid, cathode_mfid, electrolyte_mfid):
-        if mfid:
+    for result in results.values():
+        for mfid in sample_ids:
             try:
-                cruc_client.datasets.link_sample(dataset_mfid=final_dsid, sample_mfid=mfid)
+                cruc_client.datasets.link_sample(dataset_mfid=result["dataset_mfid"], sample_mfid=mfid)
             except Exception as e:
-                return jsonify({"error": f"Failed linking material sample {mfid}: {e}"}), 500
+                return jsonify({"error": f"Failed linking sample {mfid}: {e}", "datasets": results}), 500
 
-    # Link primary sample if provided
-    if sample_unique_id:
+    for kind in ("gc", "ec"):
+        if kind not in results:
+            continue
         try:
-            cruc_client.datasets.link_sample(dataset_mfid=final_dsid, sample_mfid=sample_unique_id)
+            _link_child(parent_mfid, results[kind]["dataset_mfid"])
         except Exception as e:
-            return jsonify({"error": f"Failed linking primary sample {sample_unique_id}: {e}"}), 500
+            return jsonify({"error": f"Failed linking the {kind.upper()} dataset to its parent: {e}", "datasets": results}), 500
+
+    # A missing calibration link must not fail the upload: the calibration can sit in a
+    # project where the link needs rights the app's key lacks. It is reported instead.
+    calibration_warning = None
+    if calibration:
+        try:
+            _link_child(calibration["unique_id"], results["gc"]["dataset_mfid"], relationship_type="is_derived_from")
+        except Exception as e:
+            calibration_warning = f"Could not link the GC dataset to calibration {calibration['unique_id']}: {e}"
+            logger.warning(calibration_warning)
+    elif gc_timestamp:
+        calibration_warning = "No GC calibration of this instrument was found from before this run."
 
     return jsonify({
         "ok": True,
-        "dataset_mfid": final_dsid,
-        "reused": reused,
-        "hub_url": hub_dataset_url(final_dsid),
+        "parent": results["parent"],
+        "gc": results["gc"],
+        "ec": results.get("ec"),
+        "calibration": _calibration_summary(calibration),
+        "calibration_warning": calibration_warning,
     }), 200
+
+
+GC_MEASUREMENT = "Gas Chromatography"
+MAX_STATUS_SETS = 200
+MAX_STATUS_FILES = 5000
+SHA256_LEN = 64
+
+
+def _parse_status_sets(raw_sets) -> tuple[list[dict] | None, str | None]:
+    if not isinstance(raw_sets, list) or not raw_sets:
+        return None, "sets must be a non-empty list"
+    if len(raw_sets) > MAX_STATUS_SETS:
+        return None, f"at most {MAX_STATUS_SETS} sets per request"
+    parsed, total_files = [], 0
+    for i, raw in enumerate(raw_sets):
+        if not isinstance(raw, dict) or not isinstance(raw.get("name"), str) or not raw["name"].strip():
+            return None, f"sets[{i}].name is required"
+        files = raw.get("files")
+        if not isinstance(files, list):
+            return None, f"sets[{i}].files must be a list"
+        total_files += len(files)
+        if total_files > MAX_STATUS_FILES:
+            return None, f"at most {MAX_STATUS_FILES} files per request"
+        clean_files = []
+        for j, f in enumerate(files):
+            name = f.get("name") if isinstance(f, dict) else None
+            sha = f.get("sha256") if isinstance(f, dict) else None
+            if not isinstance(name, str) or not name or not isinstance(sha, str) or len(sha) != SHA256_LEN:
+                return None, f"sets[{i}].files[{j}] needs a name and a sha256"
+            clean_files.append({"name": name, "sha256": sha.lower()})
+        fid_log = raw.get("fid_log") if isinstance(raw.get("fid_log"), str) else ""
+        gc_dsid = raw.get("gc_dsid") if isinstance(raw.get("gc_dsid"), str) else ""
+        first_run = raw.get("first_run") if isinstance(raw.get("first_run"), str) else ""
+        parsed.append({"name": raw["name"].strip(), "fid_log": fid_log, "gc_dsid": gc_dsid.strip(),
+                       "first_run": first_run.strip(), "files": clean_files})
+    return parsed, None
+
+
+def _first_run_of(ds: dict) -> str | None:
+    gc_set = (ds.get("scientific_metadata") or {}).get("gc_set")
+    return gc_set.get("first_run") if isinstance(gc_set, dict) else None
+
+
+def _project_gc_datasets(project_id: str) -> list[dict]:
+    """This instrument's GC datasets in the project, newest first."""
+    datasets = cruc_client.datasets.list(
+        project_id=project_id, instrument_mfid=instrument_mfid(INSTRUMENT_MFID),
+        measurement=GC_MEASUREMENT, include_metadata=True, limit=None,
+    ) or []
+    gc = []
+    for ds in datasets:
+        ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+        if ds.get("measurement") == GC_MEASUREMENT and ds_proj == project_id and ds.get("unique_id"):
+            gc.append(ds)
+    return sorted(gc, key=lambda d: str(d.get("modification_time") or d.get("timestamp") or ""), reverse=True)
+
+
+MAX_INGESTION_PAGES = 20
+INGESTION_PAGE_SIZE = 1000
+
+
+def _latest_ingestion_requests(dsid: str) -> dict[str, dict]:
+    """The newest ingestion request of each file of the dataset, by file MFID."""
+    latest: dict[str, dict] = {}
+    for page in range(MAX_INGESTION_PAGES):
+        items = crucible_api.list_ingestion_requests(
+            dsid, limit=INGESTION_PAGE_SIZE, offset=page * INGESTION_PAGE_SIZE,
+        ).get("items") or []
+        for req in items:
+            fid = req.get("file_mfid")
+            if not fid:
+                continue
+            best = latest.get(fid)
+            if best is None or (req.get("id") or 0) > (best.get("id") or 0):
+                latest[fid] = req
+        if len(items) < INGESTION_PAGE_SIZE:
+            break
+    return latest
+
+
+def _ingestion_summary(req: dict | None, file_record: dict) -> dict | None:
+    """The file's newest ingestion request, and whether it covered the current content.
+
+    A request records the file's storage path when it was made; replacing the file moves
+    its content to a new path, so a request with another path ingested an older version.
+    """
+    if not req:
+        return None
+    current_path = file_record.get("storage_path")
+    requested_path = req.get("file_to_upload")
+    return {
+        "request_id": req.get("id"),
+        "status": req.get("status"),
+        "ingestion_class": req.get("ingestion_class"),
+        "time_created": req.get("time_created"),
+        "current": not (current_path and requested_path and current_path != requested_path),
+    }
+
+
+@b30_gc_ec_bp.route("/api/set-status", methods=["POST"])
+def set_status():
+    """Which GC sets of a folder are already in Crucible. Strictly read-only.
+
+    A set's GC dataset is the given gc_dsid (right after an upload, whose dataset name the
+    user may have edited), else a dataset with its name among this instrument's GC datasets in
+    the selected project that holds the same log (same first run), else the dataset holding its
+    FID log's exact content (SHA-256). Each file of the set is then
+    "stored" (same name and content), "changed" (same name, different content) or "new".
+    A set is "uploaded" when every file is stored, "changed" when its dataset exists but
+    some files differ or are missing, and "new" when it has no dataset yet.
+    """
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    sets, problem = _parse_status_sets(data.get("sets"))
+    if problem:
+        return jsonify({"error": problem}), 400
+    project_id = user["selected_project"]
+    try:
+        gc_datasets = _project_gc_datasets(project_id)
+    except Exception as e:
+        return jsonify({"error": f"Failed listing GC datasets: {e}"}), 502
+    by_name: dict[str, list[dict]] = {}
+    for ds in gc_datasets:
+        by_name.setdefault(ds.get("dataset_name") or "", []).append(ds)
+    gc_ids = {ds["unique_id"] for ds in gc_datasets}
+
+    results = []
+    for s in sets:
+        ds = next((d for d in gc_datasets if d["unique_id"] == s["gc_dsid"]), None) if s["gc_dsid"] else None
+        # Log names can be generic ("GC_FID.LOG" gives set "GC"), so a dataset with the same
+        # name is only this set if it holds the same (append-only) log: same first run.
+        ds = ds or next((d for d in by_name.get(s["name"], [])
+                         if s["first_run"] and _first_run_of(d) == s["first_run"]), None)
+        fid_sha = next((f["sha256"] for f in s["files"] if f["name"] == s["fid_log"]), None)
+        if ds is None and fid_sha and gc_ids:
+            dsid, found = resolve_dsid_for_sha256(fid_sha, gc_ids)
+            ds = next((d for d in gc_datasets if d["unique_id"] == dsid), None) if found else None
+        if ds is None:
+            results.append({"name": s["name"], "status": "new", "files": {f["name"]: {"state": "new"} for f in s["files"]}})
+            continue
+
+        dsid = ds["unique_id"]
+        try:
+            stored_files = cruc_client.datasets.list_files(dsid) or []
+        except Exception as e:
+            return jsonify({"error": f"Failed listing files of dataset '{dsid}': {e}"}), 502
+        stored = {}
+        for rec in stored_files:
+            name = rec.get("filename") if isinstance(rec, dict) else None
+            if isinstance(name, str):
+                stored[name] = rec
+        try:
+            latest = _latest_ingestion_requests(dsid)
+        except Exception as e:
+            return jsonify({"error": f"Failed listing ingestion requests of dataset '{dsid}': {e}"}), 502
+        files = {}
+        for f in s["files"]:
+            rec = stored.get(f["name"])
+            if rec is None:
+                files[f["name"]] = {"state": "new"}
+                continue
+            same = (rec.get("sha256_hash") or "").lower() == f["sha256"]
+            file_mfid = rec.get("mfid") or rec.get("unique_id")
+            files[f["name"]] = {
+                "state": "stored" if same else "changed",
+                "file_mfid": file_mfid,
+                "etag": rec.get("etag"),
+                "ingestion": _ingestion_summary(latest.get(file_mfid), rec),
+            }
+        complete = all(entry["state"] == "stored" for entry in files.values())
+        results.append({
+            "name": s["name"],
+            "status": "uploaded" if complete else "changed",
+            "gc_dsid": dsid,
+            "gc_dataset_name": ds.get("dataset_name"),
+            "hub_url": hub_dataset_url(dsid),
+            "parent_dsid": _existing_parent([dsid], project_id),
+            "files": files,
+        })
+    return jsonify({"sets": results}), 200
+
+
+@b30_gc_ec_bp.route("/api/ingestion-status", methods=["GET"])
+def ingestion_status():
+    """Ingestion requests of one dataset in the selected project, newest first."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    dsid = (request.args.get("dataset_mfid") or "").strip()
+    if not dsid or not is_mfid(dsid):
+        return jsonify({"error": "A valid dataset_mfid is required"}), 400
+    try:
+        ds = cruc_client.datasets.get(dsid)
+    except Exception as e:
+        return jsonify({"error": f"Dataset '{dsid}' not found: {e}"}), 404
+    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+    if ds_proj != user["selected_project"]:
+        return jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403
+    try:
+        response = crucible_api.list_ingestion_requests(dsid)
+    except Exception as e:
+        return jsonify({"error": f"Failed listing ingestion requests: {e}"}), 502
+    return jsonify({"requests": [{
+        "request_id": r.get("id"),
+        "file_mfid": r.get("file_mfid"),
+        "status": r.get("status"),
+        "ingestion_class": r.get("ingestion_class"),
+        "time_created": r.get("time_created"),
+        "time_completed": r.get("time_completed"),
+    } for r in (response.get("items") or [])]}), 200

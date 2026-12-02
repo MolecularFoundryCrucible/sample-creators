@@ -18,6 +18,8 @@ import {
   parseGcLogText,
 } from "./gc_ec"
 import type { Collision, FormFieldDescriptor, ParsedPacket, PreviewableFile } from "./gc_ec"
+import { gcSetDatasetName, planGcSets } from "./gc_sets"
+import type { GcFileInput, GcSet, GcSetPlan } from "./gc_sets"
 import {
   decodeH5Attr,
   detectNirvanaIngestor,
@@ -54,6 +56,8 @@ export {
   parseGcLogText,
   parseBiologicMptBytes,
   parseFilesForPreview,
+  planGcSets,
+  gcSetDatasetName,
   buildFormDescriptor,
   buildDatasetFormDescriptor,
   otherDatasetFields,
@@ -82,6 +86,9 @@ export type {
   Collision,
   FormFieldDescriptor,
   PreviewableFile,
+  GcFileInput,
+  GcSet,
+  GcSetPlan,
   XrdSampleAssignment,
   NirvanaPosition,
   H5EmbeddedInfo,
@@ -102,6 +109,8 @@ const parserBundle = {
   parseGcLogText,
   parseBiologicMptBytes,
   parseFilesForPreview,
+  planGcSets,
+  gcSetDatasetName,
   buildFormDescriptor,
   buildDatasetFormDescriptor,
   otherDatasetFields,

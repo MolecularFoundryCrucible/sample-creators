@@ -426,6 +426,7 @@ class FakeDatasets(_Checked):
 
     def link(self, parent_mfid, child_mfid, relationship_type=None):
         self.s["dataset_links"].append((parent_mfid, child_mfid))
+        self.s.setdefault("dataset_link_types", {})[(parent_mfid, child_mfid)] = relationship_type
         return {}
 
     def list_children(self, parent_mfid, limit=100, offset=0, relationship_type=None, cursor=None, **kwargs):
@@ -433,6 +434,10 @@ class FakeDatasets(_Checked):
         # The v3/v4 child-list response is DatasetRead and does not honor the client's
         # include_metadata option. Match that omission; map code must fetch details.
         return [self.get(child) for child in children]
+
+    def list_parents(self, child_mfid, limit=100, offset=0, relationship_type=None, cursor=None, **kwargs):
+        parents = [parent for parent, child in self.s["dataset_links"] if child == child_mfid]
+        return [self.get(parent) for parent in dict.fromkeys(parents)]
 
     def get_scientific_metadata(self, resource_mfid):
         if resource_mfid not in self.s["datasets"]:
