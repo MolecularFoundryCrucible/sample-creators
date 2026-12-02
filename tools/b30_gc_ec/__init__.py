@@ -93,6 +93,36 @@ def _clean(data: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _existing_ec_child(gc_dsid: str, ec_filename: str, project_id: str) -> str | None:
+    """The EC dataset next to the GC dataset under its GC-EC parent, if it is empty or holds
+    a file named ec_filename (an earlier, possibly interrupted, upload of this set)."""
+    parent = _existing_parent([gc_dsid], project_id)
+    if not parent:
+        return None
+    candidates = []
+    for child in cruc_client.datasets.list_children(parent, limit=None) or []:
+        child_proj = child.get("project_id") or (child.get("project") or {}).get("project_id")
+        if (child.get("unique_id") == gc_dsid or child_proj != project_id
+                or child.get("measurement") in (GC_MEASUREMENT, PARENT_MEASUREMENT)):
+            continue
+        names = [f.get("filename") for f in cruc_client.datasets.list_files(child["unique_id"]) or []]
+        if ec_filename in names:
+            return child["unique_id"]
+        if not names:
+            candidates.append(child["unique_id"])
+    return candidates[0] if candidates else None
+
+
+def _file_state(dsid: str, filename: str, sha256: str) -> dict:
+    """Whether the dataset already holds filename with this content: stored, changed or new."""
+    for rec in cruc_client.datasets.list_files(dsid) or []:
+        if rec.get("filename") == filename:
+            same = (rec.get("sha256_hash") or "").lower() == sha256.lower()
+            return {"state": "stored" if same else "changed",
+                    "file_mfid": rec.get("mfid") or rec.get("unique_id"), "etag": rec.get("etag")}
+    return {"state": "new"}
+
+
 def _gc_dataset_problem(dsid: str, project_id: str) -> str | None:
     """Why dsid can't be updated as this project's GC dataset, or None if it can."""
     if not is_mfid(dsid):
@@ -171,6 +201,16 @@ def prepare_preview():
         # A dataset from the earlier combined upload holds both files. GC and EC must be
         # separate datasets, so start both fresh rather than merging them into it.
         gc_dsid, gc_reused, ec_dsid, ec_reused = None, False, None, False
+    ec_filename = _clean(data, "ec_filename")
+    if ec_sha256 and not ec_reused and gc_reused and ec_filename:
+        # An interrupted upload can leave the set's EC dataset without its file, so the hash
+        # finds nothing; reuse the EC child of the set's parent instead of adding another.
+        try:
+            ec_dsid = _existing_ec_child(gc_dsid, ec_filename, user["selected_project"])
+        except Exception as e:
+            return jsonify({"error": f"Failed checking for this set's EC dataset: {e}"}), 502
+        ec_reused = bool(ec_dsid)
+    ec_file = _file_state(ec_dsid, ec_filename, ec_sha256) if ec_reused and ec_filename else None
 
     try:
         calibration = _calibration_summary(_calibration_for(data.get("gc_timestamp")))
@@ -181,7 +221,7 @@ def prepare_preview():
     return jsonify({
         "calibration": calibration,
         "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused},
-        "ec": {"dsid": ec_dsid, "reused_dataset": ec_reused} if ec_sha256 else None,
+        "ec": {"dsid": ec_dsid, "reused_dataset": ec_reused, "file": ec_file} if ec_sha256 else None,
         "resolved_materials": resolved_materials,
     }), 200
 
