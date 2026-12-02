@@ -199,8 +199,11 @@ async function xrdLookupSample(row, tr) {
             showAlert('info', `No sample matching "${q}" in this project`);
             return;
         }
-        if (samples.length === 1) {
-            selectSample(row, samples[0]);
+        // Name search is fuzzy; a single exact (case-insensitive) name or barcode match wins.
+        const exact = samples.filter(s => s.unique_id === q
+            || (s.sample_name || '').toLowerCase() === q.toLowerCase());
+        if (samples.length === 1 || exact.length === 1) {
+            selectSample(row, samples.length === 1 ? samples[0] : exact[0]);
             return;
         }
         choices.innerHTML = `<option value="">${samples.length} matches — choose one…</option>`
