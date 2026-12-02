@@ -1,6 +1,6 @@
 # One file for prod (trigger on main, defaults below) and staging (trigger on staging, which
 # overrides the substitutions: _SERVICE_NAME=sample-creators-staging,
-# _SCRIPT_NAME=/sample-creators-staging, _CRUCIBLE_API_URL=https://staging.crucible.lbl.gov/api/v4,
+# _SCRIPT_NAME=/sample-creators (served at staging.crucible.lbl.gov), _CRUCIBLE_API_URL=https://staging.crucible.lbl.gov/api/v4,
 # _CRUCIBLE_HUB_URL=https://staging.crucible.lbl.gov/hub,
 # _API_KEY_SECRET=<staging key secret>, _ALS_SAMPLE_TRACKER_ENABLED=false, and
 # _INSTRUMENT_MFID_OVERRIDES='{"<prod instrument MFID>": "<staging MFID or instrument slug>"}').
