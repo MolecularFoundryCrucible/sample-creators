@@ -534,6 +534,9 @@ async function startPreviewAndUpload() {
 
         const gcParse = await parsers.parseFilesForPreview([set.fidLog.file, set.tcdLog.file], GC_INGESTORS.log);
         const gcPacket = gcParse.packet;
+        // Each log proposes its own stem ("<set>_FID" / "<set>_TCD") as the dataset name; the
+        // set name replaces both, so that difference is not a real collision.
+        gcParse.collisions = (gcParse.collisions || []).filter(c => c.field !== 'dataset_name');
         gcPacket.dataset_fields.dataset_name = set.datasetName;
         gcPacket.dataset_fields.data_format = null;
         // The browser's log summary goes under its own key: values already on the record
