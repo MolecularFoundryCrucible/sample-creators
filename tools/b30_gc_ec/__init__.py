@@ -155,6 +155,17 @@ def prepare_preview():
         gc_dsid, gc_reused = known_gc_dsid, True
     else:
         gc_dsid, gc_reused = resolve_dsid_for_sha256(gc_sha256, valid_dsids)
+    set_name, first_run = _clean(data, "set_name"), _clean(data, "first_run")
+    if not gc_reused and set_name and first_run:
+        # A grown (append-only) log no longer matches by hash; the set's GC dataset is the
+        # one with its name and first run, so an update never creates a second GC dataset.
+        try:
+            existing = next((d for d in _project_gc_datasets(user["selected_project"])
+                             if d.get("dataset_name") == set_name and _first_run_of(d) == first_run), None)
+        except Exception as e:
+            return jsonify({"error": f"Failed checking for this set's GC dataset: {e}"}), 502
+        if existing:
+            gc_dsid, gc_reused = existing["unique_id"], True
     ec_dsid, ec_reused = resolve_dsid_for_sha256(ec_sha256, valid_dsids) if ec_sha256 else (None, False)
     if gc_reused and ec_reused and gc_dsid == ec_dsid:
         # A dataset from the earlier combined upload holds both files. GC and EC must be

@@ -252,8 +252,18 @@ async function gcSha256(file) {
     return gcFileSha.get(file);
 }
 
-// Asks Crucible which of the given sets are already stored. Read-only.
-async function checkSetStatus(sets, { autoSelect = false } = {}) {
+// Asks Crucible which of the given sets are already stored. Read-only. The running check is
+// kept in gcStatusInFlight so an upload can wait for it instead of racing it.
+let gcStatusInFlight = null;
+
+function checkSetStatus(sets, options = {}) {
+    const run = runSetStatusCheck(sets, options);
+    gcStatusInFlight = run;
+    run.finally(() => { if (gcStatusInFlight === run) gcStatusInFlight = null; });
+    return run;
+}
+
+async function runSetStatusCheck(sets, { autoSelect = false } = {}) {
     if (!gcPlan || !sets.length) return;
     if (!currentUserState?.selected_project) {
         gcStatusState = 'login';
@@ -261,6 +271,8 @@ async function checkSetStatus(sets, { autoSelect = false } = {}) {
         return;
     }
     gcStatusState = 'checking';
+    gcStatusMessage = 'Checking against Crucible…';
+    renderGcPlan();
     const total = sets.reduce((n, s) => n + gcSetInputs(s).length, 0);
     let hashed = 0;
     try {
@@ -490,7 +502,15 @@ async function startPreviewAndUpload() {
         showAlert('warning', 'Select a GC data folder with at least one FID/TCD log pair.');
         return;
     }
+    // Whether this set already has a GC dataset decides create vs update, so never preview
+    // before the check against Crucible has answered for it.
+    if (gcStatusInFlight) await gcStatusInFlight;
+    if (!gcSetStatus.has(set.datasetName)) await checkSetStatus([set]);
     const status = gcSetStatus.get(set.datasetName);
+    if (!status) {
+        showAlert('error', 'Could not check this set against Crucible, so it is not uploaded. Use "Retry" in the set card.');
+        return;
+    }
     if (status?.status === 'uploaded' &&
         !confirm(`Every file of set ${set.datasetName} is already in Crucible. Update its metadata and sample links anyway?`)) {
         return;
@@ -545,6 +565,9 @@ async function startPreviewAndUpload() {
         const prepareRes = await api('/b30-gc-ec/api/prepare-preview', 'POST', {
             // A set found by the status check updates its existing GC dataset.
             gc_dsid: status?.gc_dsid || null,
+            // Lets the backend find the set's GC dataset itself if the page's status is stale.
+            set_name: set.datasetName,
+            first_run: set.runs[0] || null,
             // The run's first injection picks the calibration that was in force.
             gc_timestamp: gcPacket.dataset_fields.timestamp || null,
             gc_sha256: gcSha,
