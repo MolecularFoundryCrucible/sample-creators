@@ -4,12 +4,16 @@
 {% block content %}
 <h1>B30 - Gas Chromatography / Electrochemistry Upload</h1>
 
-<div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
+<div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
   <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
-  <button class="btn tab-btn" type="button" data-tab="tab-recent" onclick="switchTab('tab-recent')">Logbook</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-electrolyte" onclick="switchTab('tab-electrolyte')">Electrolyte</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-cell-design" onclick="switchTab('tab-cell-design')">Cell Design</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-membrane" onclick="switchTab('tab-membrane')">Membrane</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-ref-electrode" onclick="switchTab('tab-ref-electrode')">Reference Electrode</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-default-dataset" onclick="switchTab('tab-default-dataset')">Default Dataset</button>
 </div>
 
-<!-- TAB 1: Data Entry -->
+<!-- TAB: Data Entry -->
 <div id="tab-entry" class="tab-panel">
     <div class="two-column">
         <div class="left-panel">
@@ -30,100 +34,93 @@
                 </div>
                 <div class="form-group">
                     <label>Project</label>
-                    <select id="project" onchange="setProject()"></select>
+                    <select id="project" onchange="gcEcSetProject()"></select>
                 </div>
                 <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
             </section>
 
-            <!-- Primary Sample (Optional) -->
-            <section class="section" id="section-sample">
-                <h2>Primary Sample (Optional)</h2>
-                <div class="subsection-header">Search</div>
-                <div class="form-group">
-                    <label>Barcode or Sample Name</label>
-                    <div class="input-row">
-                        <input type="text" id="sample_barcode" placeholder="Scan MFID or enter name">
-                        <button class="btn btn-primary" onclick="lookupPrimarySample()">Lookup</button>
-                        <button class="btn btn-secondary" onclick="clearPrimarySample()">Clear</button>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label>Printer</label>
-                    <select id="printer-select"></select>
-                </div>
-                <div class="button-row" style="margin-top: 6px;">
-                    <button class="btn" onclick="printPrimarySampleBarcode()">Print Barcode</button>
-                </div>
-                <div id="sample-status" class="info-text" style="margin-top: 6px;"></div>
-
-                <div id="sample-detail-panel" class="hidden">
-                    <div class="subsection-divider"></div>
-                    <div id="sample-panel-header" class="subsection-header">Sample Details</div>
-                    <div class="form-group">
-                        <label>Sample Name</label>
-                        <input type="text" id="sample_name" placeholder="e.g. name_purpose">
-                        <span id="sample_name_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="form-group">
-                        <label>Sample Type</label>
-                        <div class="typeahead">
-                            <input type="text" id="sample_type" placeholder="e.g. electrode" autocomplete="off">
-                            <div id="sample_type_results" class="typeahead-results hidden"></div>
-                        </div>
-                        <span id="sample_type_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="form-group">
-                        <label>Description</label>
-                        <input type="text" id="sample_description" placeholder="Optional description">
-                        <span id="sample_description_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="button-row hidden" id="create-btn-row">
-                        <button class="btn btn-primary" id="btn-create-sample" onclick="createPrimarySample()">Create Sample</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Required Material Samples Panel -->
+            <!-- Samples Panel -->
             <section class="section" id="section-materials">
-                <h2>Material Samples (Required)</h2>
-                <p class="help-text">
-                    Scan the Crucible sample MFID for each material. These samples will be linked to the dataset
-                    and their names and MFIDs saved as scientific metadata.
-                </p>
+                <h2>Samples</h2>
+                <p class="help-text">All samples are optional. Scan or enter MFIDs; linked samples will be saved as scientific metadata.</p>
+
+                <!-- Default Parameters at top -->
+                <div class="form-group" style="margin-bottom:12px;">
+                    <label><strong>Default Parameters (Dataset MFID)</strong></label>
+                    <div class="input-row">
+                        <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameter dataset MFID"
+                               onkeydown="if(event.key==='Enter') gcLookupDefaultDataset()">
+                        <button class="btn btn-primary" type="button" onclick="gcLookupDefaultDataset()">Load</button>
+                        <button class="btn btn-secondary" type="button" onclick="gcClearDefaultDataset()">Clear</button>
+                    </div>
+                    <div id="gc-default-dataset-status" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                </div>
 
                 <div style="background:#f7fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
+
                     <div class="form-group">
-                        <label><strong>Anode Material:</strong></label>
+                        <label><strong>Anode:</strong></label>
                         <div class="input-row">
                             <input type="text" id="gc-anode-mfid" placeholder="Scan anode sample MFID" oninput="gcMaterialChanged('anode')" onkeydown="if(event.key==='Enter') gcLookupMaterial('anode')">
                             <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('anode')">Lookup</button>
                         </div>
-                        <div id="gc-anode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                        <div id="gc-anode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
                     </div>
 
                     <div class="form-group" style="margin-top:10px;">
-                        <label><strong>Cathode Material:</strong></label>
+                        <label><strong>Anolyte:</strong></label>
+                        <div class="input-row">
+                            <input type="text" id="gc-anolyte-mfid" placeholder="Scan anolyte (anode electrolyte) MFID" oninput="gcMaterialChanged('anolyte')" onkeydown="if(event.key==='Enter') gcLookupMaterial('anolyte')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('anolyte')">Lookup</button>
+                        </div>
+                        <div id="gc-anolyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    </div>
+
+                    <div class="form-group" style="margin-top:10px;">
+                        <label><strong>Cathode:</strong></label>
                         <div class="input-row">
                             <input type="text" id="gc-cathode-mfid" placeholder="Scan cathode sample MFID" oninput="gcMaterialChanged('cathode')" onkeydown="if(event.key==='Enter') gcLookupMaterial('cathode')">
                             <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('cathode')">Lookup</button>
                         </div>
-                        <div id="gc-cathode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                        <div id="gc-cathode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
                     </div>
 
                     <div class="form-group" style="margin-top:10px;">
-                        <label><strong>Electrolyte:</strong></label>
+                        <label><strong>Catholyte:</strong></label>
                         <div class="input-row">
-                            <input type="text" id="gc-electrolyte-mfid" placeholder="Scan electrolyte sample MFID" oninput="gcMaterialChanged('electrolyte')" onkeydown="if(event.key==='Enter') gcLookupMaterial('electrolyte')">
-                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('electrolyte')">Lookup</button>
+                            <input type="text" id="gc-catholyte-mfid" placeholder="Scan catholyte (cathode electrolyte) MFID" oninput="gcMaterialChanged('catholyte')" onkeydown="if(event.key==='Enter') gcLookupMaterial('catholyte')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('catholyte')">Lookup</button>
                         </div>
-                        <div id="gc-electrolyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                        <div id="gc-catholyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
                     </div>
-                </div>
 
-                <div class="form-group" style="margin-top:14px;">
-                    <label>Default Parameters (Dataset MFID)</label>
-                    <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameter dataset MFID">
-                    <p class="help-text">Placeholder only — importing scientific metadata from this dataset is not implemented yet.</p>
+                    <div class="form-group" style="margin-top:10px;">
+                        <label><strong>Cell Design:</strong></label>
+                        <div class="input-row">
+                            <input type="text" id="gc-cell-design-mfid" placeholder="Scan cell design sample MFID" oninput="gcMaterialChanged('cell-design')" onkeydown="if(event.key==='Enter') gcLookupMaterial('cell-design')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('cell-design')">Lookup</button>
+                        </div>
+                        <div id="gc-cell-design-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    </div>
+
+                    <div class="form-group" style="margin-top:10px;">
+                        <label><strong>Membrane:</strong></label>
+                        <div class="input-row">
+                            <input type="text" id="gc-membrane-mfid" placeholder="Scan membrane sample MFID" oninput="gcMaterialChanged('membrane')" onkeydown="if(event.key==='Enter') gcLookupMaterial('membrane')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('membrane')">Lookup</button>
+                        </div>
+                        <div id="gc-membrane-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    </div>
+
+                    <div class="form-group" style="margin-top:10px;">
+                        <label><strong>Reference Electrode:</strong></label>
+                        <div class="input-row">
+                            <input type="text" id="gc-ref-electrode-mfid" placeholder="Scan reference electrode sample MFID" oninput="gcMaterialChanged('ref-electrode')" onkeydown="if(event.key==='Enter') gcLookupMaterial('ref-electrode')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('ref-electrode')">Lookup</button>
+                        </div>
+                        <div id="gc-ref-electrode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    </div>
+
                 </div>
             </section>
 
@@ -135,8 +132,13 @@
             <section class="section" id="section-files">
                 <h2>Files & Metadata Review</h2>
                 <div class="form-group">
+                    <label for="gc-dataset-name">Dataset Name <span style="font-weight:400; color:#718096;">(auto-filled from filename)</span></label>
+                    <input type="text" id="gc-dataset-name" placeholder="e.g. 20260924_CO2RR_Cu_CA_01">
+                </div>
+                <div class="form-group">
                     <label>Files (.mpt, .log, and companions)</label>
-                    <input type="file" id="gc-files" multiple accept=".mpt,.log,.txt,.csv">
+                    <input type="file" id="gc-files" multiple accept=".mpt,.log,.txt,.csv"
+                           onchange="gcAutoFillDatasetName(this)">
                     <p class="help-text">Select one or more Bio-Logic EC-Lab (.mpt) or GC (.log) files.</p>
                 </div>
 
@@ -177,36 +179,634 @@
     </div>
 </div>
 
-<!-- TAB 2: Recent Datasets Logbook -->
-<div id="tab-recent" class="tab-panel" style="display:none;">
-    <section class="section">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <h2>Recent B30 GC-EC Datasets</h2>
-            <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="loadRecentDatasets()">Refresh</button>
-                <button class="btn btn-secondary" onclick="exportCsv()">Export CSV</button>
+<!-- TAB: Electrolyte Sample Entry -->
+<div id="tab-electrolyte" class="tab-panel" style="display:none;">
+    <div class="two-column">
+        <div class="left-panel">
+            <section class="section" id="section-electrolyte-printer">
+                <h2>Barcode Printer</h2>
+                <div class="form-group">
+                    <label for="printer-name">Printer</label>
+                    <div class="input-row">
+                        <select id="printer-name"><option value="">Loading printers…</option></select>
+                        <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('printer-name')">Refresh</button>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-primary" id="print-electrolyte" onclick="printElectrolyte()" disabled>
+                    Print Created Barcode
+                </button>
+            </section>
+        </div>
+
+        <div class="right-panel">
+            <section class="section">
+                <h2>Electrolyte Details</h2>
+                <form id="electrolyte-form" onsubmit="createElectrolyte(event)">
+                    <div class="form-group">
+                        <label for="electrolyte-name">Electrolyte Name</label>
+                        <input type="text" id="electrolyte-name" required>
+                        <p class="help-text" id="electrolyte-name-status"></p>
+                    </div>
+                    <div class="params-row">
+                        <div class="form-group">
+                            <label for="preparation-date">Date of Preparation</label>
+                            <input type="date" id="preparation-date" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="electrolyte-concentration">Concentration</label>
+                            <input type="text" id="electrolyte-concentration" placeholder="e.g. 1 M" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="electrolyte-ph">pH <span style="font-weight:400; color:#718096;">(optional)</span></label>
+                            <div class="input-row">
+                                <input type="number" id="electrolyte-ph" min="0" max="14" step="any" placeholder="0–14">
+                                <select id="electrolyte-ph-method" style="width:140px;">
+                                    <option value="measured">Measured</option>
+                                    <option value="calculated">Calculated</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="subsection-divider"></div>
+                    <div class="subsection-header">Storage Location <span style="font-weight:400; color:#718096;">(optional)</span></div>
+                    <div class="params-row">
+                        <div class="form-group">
+                            <label for="electrolyte-storage-building">Building</label>
+                            <input type="text" id="electrolyte-storage-building" placeholder="e.g. 67">
+                        </div>
+                        <div class="form-group">
+                            <label for="electrolyte-storage-room">Room</label>
+                            <input type="text" id="electrolyte-storage-room" placeholder="e.g. 3119">
+                        </div>
+                        <div class="form-group">
+                            <label for="electrolyte-storage-details">Details</label>
+                            <input type="text" id="electrolyte-storage-details" placeholder="e.g. fridge shelf 2">
+                        </div>
+                    </div>
+                    <div class="subsection-divider"></div>
+                    <div class="subsection-header">Ingredients</div>
+                    <table class="preview-table" style="margin-top:0;">
+                        <thead>
+                            <tr>
+                                <th>Type</th>
+                                <th>Amount</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody id="ingredient-rows"></tbody>
+                    </table>
+                    <div class="button-row">
+                        <button type="button" class="btn btn-secondary" onclick="addIngredientRow()">Add Ingredient</button>
+                    </div>
+                    <div class="button-row" style="margin-top:16px;">
+                        <button type="submit" class="btn btn-primary" id="create-electrolyte">Create Electrolyte Sample</button>
+                    </div>
+                </form>
+
+                <div id="created-electrolyte" class="dataset-saved hidden">
+                    <div class="dataset-saved-name" id="created-electrolyte-name"></div>
+                    <div class="dataset-saved-id" id="created-electrolyte-id"></div>
+                    <table class="preview-table">
+                        <tbody id="created-electrolyte-summary"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- TAB: Cell Design Sample Entry -->
+<div id="tab-cell-design" class="tab-panel" style="display:none;">
+    <div class="two-column">
+        <div class="left-panel">
+            <section class="section">
+                <h2>Barcode Printer</h2>
+                <div class="form-group">
+                    <label for="cell-design-printer">Printer</label>
+                    <div class="input-row">
+                        <select id="cell-design-printer"><option value="">Loading printers…</option></select>
+                        <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('cell-design-printer')">Refresh</button>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-primary" id="print-cell-design" onclick="printSimpleSample('cell-design-printer', 'cell-design')" disabled>
+                    Print Created Barcode
+                </button>
+            </section>
+        </div>
+        <div class="right-panel">
+            <section class="section">
+                <h2>Cell Design Details</h2>
+                <form id="cell-design-form" onsubmit="createSimpleSample(event, 'cell-design')">
+                    <div class="form-group">
+                        <label for="cell-design-name">Cell Design Name</label>
+                        <input type="text" id="cell-design-name" placeholder="e.g. CO2RR_flow_cell_v1" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="cell-design-type">Cell Type</label>
+                        <select id="cell-design-type" required>
+                            <option value="">Select cell type…</option>
+                            <option value="coin_cell">Coin cell</option>
+                            <option value="flow_cell">Flow cell</option>
+                            <option value="h_cell">H-cell</option>
+                            <option value="electrolyzer">Electrolyzer</option>
+                            <option value="custom">Custom</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="cell-design-area">Active Area (cm²)</label>
+                        <input type="text" id="cell-design-area" placeholder="e.g. 5.0">
+                    </div>
+                    <div class="form-group">
+                        <label for="cell-design-description">Description</label>
+                        <textarea id="cell-design-description" rows="3" placeholder="Optional notes about this cell design" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
+                    </div>
+                    <div class="subsection-divider"></div>
+                    <div class="subsection-header">CAD / Design Files <span style="font-weight:400; color:#718096;">(all optional — each section saved as a separate dataset)</span></div>
+                    <div class="form-group">
+                        <label for="cell-design-anode-files">Anode Endplate</label>
+                        <input type="file" id="cell-design-anode-files" multiple accept=".sldprt,.SLDPRT,.stl,.STL,.step,.STEP,.stp,.STP,.igs,.IGS,.iges,.IGES,.pdf,.PDF,.png,.PNG,.jpg,.JPG">
+                        <div id="cell-design-anode-progress" style="margin-top:6px;"></div>
+                    </div>
+                    <div class="form-group">
+                        <label for="cell-design-cathode-files">Cathode Endplate</label>
+                        <input type="file" id="cell-design-cathode-files" multiple accept=".sldprt,.SLDPRT,.stl,.STL,.step,.STEP,.stp,.STP,.igs,.IGS,.iges,.IGES,.pdf,.PDF,.png,.PNG,.jpg,.JPG">
+                        <div id="cell-design-cathode-progress" style="margin-top:6px;"></div>
+                    </div>
+                    <div class="form-group">
+                        <label for="cell-design-gasket-files">Gaskets</label>
+                        <input type="file" id="cell-design-gasket-files" multiple accept=".sldprt,.SLDPRT,.stl,.STL,.step,.STEP,.stp,.STP,.igs,.IGS,.iges,.IGES,.pdf,.PDF,.png,.PNG,.jpg,.JPG">
+                        <div id="cell-design-gasket-progress" style="margin-top:6px;"></div>
+                    </div>
+                    <div class="button-row" style="margin-top:16px;">
+                        <button type="submit" class="btn btn-primary">Create Cell Design Sample</button>
+                    </div>
+                </form>
+                <div id="created-cell-design" class="dataset-saved hidden">
+                    <div class="dataset-saved-name" id="created-cell-design-name"></div>
+                    <div class="dataset-saved-id" id="created-cell-design-id"></div>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- TAB: Membrane Sample Entry -->
+<div id="tab-membrane" class="tab-panel" style="display:none;">
+    <div class="two-column">
+        <div class="left-panel">
+            <section class="section">
+                <h2>Barcode Printer</h2>
+                <div class="form-group">
+                    <label for="membrane-printer">Printer</label>
+                    <div class="input-row">
+                        <select id="membrane-printer"><option value="">Loading printers…</option></select>
+                        <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('membrane-printer')">Refresh</button>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-primary" id="print-membrane" onclick="printSimpleSample('membrane-printer', 'membrane')" disabled>
+                    Print Created Barcode
+                </button>
+            </section>
+        </div>
+        <div class="right-panel">
+            <section class="section">
+                <h2>Membrane Details</h2>
+                <form id="membrane-form" onsubmit="createSimpleSample(event, 'membrane')">
+                    <div class="form-group">
+                        <label for="membrane-name">Membrane Name</label>
+                        <input type="text" id="membrane-name" placeholder="e.g. Nafion_117_lot42" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="membrane-type">Membrane Type</label>
+                        <input type="text" id="membrane-type" placeholder="e.g. Nafion 117, Sustainion X37" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="membrane-thickness">Thickness (μm)</label>
+                        <input type="text" id="membrane-thickness" placeholder="e.g. 183">
+                    </div>
+                    <div class="subsection-divider"></div>
+                    <div class="subsection-header">Provenance <span style="font-weight:400; color:#718096;">(all optional)</span></div>
+                    <div class="params-row">
+                        <div class="form-group">
+                            <label for="membrane-acquisition-date">Acquisition Date</label>
+                            <input type="date" id="membrane-acquisition-date">
+                        </div>
+                        <div class="form-group">
+                            <label for="membrane-package-opened">Date Package First Opened</label>
+                            <input type="date" id="membrane-package-opened">
+                        </div>
+                    </div>
+                    <div class="params-row">
+                        <div class="form-group">
+                            <label for="membrane-purchase-order">Purchase Order Number</label>
+                            <input type="text" id="membrane-purchase-order" placeholder="e.g. PO-12345">
+                        </div>
+                        <div class="form-group">
+                            <label for="membrane-batch-number">Batch / Lot Number</label>
+                            <input type="text" id="membrane-batch-number" placeholder="e.g. LOT-ABC-001">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="membrane-storage-method">Storage Method</label>
+                        <input type="text" id="membrane-storage-method" placeholder="e.g. dry, sealed bag, refrigerated">
+                    </div>
+                    <div class="form-group">
+                        <label for="membrane-pretreatment">Pretreatment Method</label>
+                        <input type="text" id="membrane-pretreatment" placeholder="e.g. boiled in 0.5 M H2SO4, then DI water">
+                    </div>
+                    <div class="form-group">
+                        <label for="membrane-description">Description</label>
+                        <textarea id="membrane-description" rows="2" placeholder="Optional notes" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
+                    </div>
+                    <div class="button-row" style="margin-top:16px;">
+                        <button type="submit" class="btn btn-primary">Create Membrane Sample</button>
+                    </div>
+                </form>
+                <div id="created-membrane" class="dataset-saved hidden">
+                    <div class="dataset-saved-name" id="created-membrane-name"></div>
+                    <div class="dataset-saved-id" id="created-membrane-id"></div>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- TAB: Reference Electrode Sample Entry -->
+<div id="tab-ref-electrode" class="tab-panel" style="display:none;">
+    <div class="two-column">
+        <div class="left-panel">
+            <section class="section">
+                <h2>Barcode Printer</h2>
+                <div class="form-group">
+                    <label for="ref-electrode-printer">Printer</label>
+                    <div class="input-row">
+                        <select id="ref-electrode-printer"><option value="">Loading printers…</option></select>
+                        <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('ref-electrode-printer')">Refresh</button>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-primary" id="print-ref-electrode" onclick="printSimpleSample('ref-electrode-printer', 'ref-electrode')" disabled>
+                    Print Created Barcode
+                </button>
+            </section>
+        </div>
+        <div class="right-panel">
+            <section class="section">
+                <h2>Reference Electrode Details</h2>
+                <form id="ref-electrode-form" onsubmit="createSimpleSample(event, 'ref-electrode')">
+                    <div class="form-group">
+                        <label for="ref-electrode-name">Reference Electrode Name</label>
+                        <input type="text" id="ref-electrode-name" placeholder="e.g. AgAgCl_3M_KCl_01" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="ref-electrode-type">Electrode Type</label>
+                        <select id="ref-electrode-type" required>
+                            <option value="">Select type…</option>
+                            <option value="Ag/AgCl">Ag/AgCl</option>
+                            <option value="RHE">RHE (Reversible Hydrogen)</option>
+                            <option value="SCE">SCE (Saturated Calomel)</option>
+                            <option value="Hg/HgO">Hg/HgO</option>
+                            <option value="NHE">NHE (Normal Hydrogen)</option>
+                            <option value="Custom">Custom</option>
+                        </select>
+                    </div>
+                    <div class="params-row">
+                        <div class="form-group">
+                            <label for="ref-electrode-serial">Serial Number</label>
+                            <input type="text" id="ref-electrode-serial" placeholder="e.g. RE-001">
+                        </div>
+                        <div class="form-group">
+                            <label for="ref-electrode-potential">Potential (V vs SHE)</label>
+                            <input type="text" id="ref-electrode-potential" placeholder="e.g. 0.197">
+                        </div>
+                        <div class="form-group">
+                            <label for="ref-electrode-date-first-used">Date First Used</label>
+                            <input type="date" id="ref-electrode-date-first-used">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="ref-electrode-storage-solution">Storage Solution</label>
+                        <input type="text" id="ref-electrode-storage-solution" placeholder="e.g. 3 M KCl, saturated KCl">
+                    </div>
+                    <div class="form-group">
+                        <label for="ref-electrode-filling-solution">Filling Solution</label>
+                        <input type="text" id="ref-electrode-filling-solution" placeholder="e.g. 3 M KCl">
+                    </div>
+                    <div class="form-group">
+                        <label for="ref-electrode-description">Description</label>
+                        <textarea id="ref-electrode-description" rows="2" placeholder="Optional notes" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
+                    </div>
+                    <div class="button-row" style="margin-top:16px;">
+                        <button type="submit" class="btn btn-primary">Create Reference Electrode Sample</button>
+                    </div>
+                </form>
+                <div id="created-ref-electrode" class="dataset-saved hidden">
+                    <div class="dataset-saved-name" id="created-ref-electrode-name"></div>
+                    <div class="dataset-saved-id" id="created-ref-electrode-id"></div>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<!-- TAB: Default Dataset Entry -->
+<div id="tab-default-dataset" class="tab-panel" style="display:none;">
+    <p class="help-text" style="margin-bottom:12px;">
+        A default dataset records the standard cell configuration and GC setup that apply to many experiments.
+        Create one here, then paste its MFID into the Entry tab's "Default Parameters" field.
+    </p>
+
+    <form id="default-dataset-form" onsubmit="createDefaultDataset(event)">
+
+        <!-- Dataset name — full width -->
+        <section class="section" style="margin-bottom:12px;">
+            <div class="form-group">
+                <label for="dd-name"><strong>Dataset Name</strong></label>
+                <input type="text" id="dd-name" placeholder="e.g. CO2RR_MEA_cell_default_v1" required style="max-width:480px;">
+            </div>
+        </section>
+
+        <div class="two-column">
+            <div class="left-panel">
+
+                <!-- Cell -->
+                <section class="section">
+                    <h2>Cell</h2>
+                    <div class="form-group">
+                        <label for="dd-cell-mfid">Cell Design MFID</label>
+                        <div class="input-row">
+                            <input type="text" id="dd-cell-mfid" placeholder="Scan cell design MFID"
+                                   oninput="ddClearName('cell')"
+                                   onkeydown="if(event.key==='Enter'){event.preventDefault();ddLookupSample('cell');}">
+                            <button class="btn btn-primary" type="button" onclick="ddLookupSample('cell')">Lookup</button>
+                        </div>
+                        <div id="dd-cell-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cell-type">Cell Type</label>
+                        <select id="dd-cell-type">
+                            <option value="">Select…</option>
+                            <option value="flow cell">Flow cell</option>
+                            <option value="microfluidic flow cell">Microfluidic flow cell</option>
+                            <option value="H cell">H cell</option>
+                            <option value="beaker cell">Beaker cell</option>
+                            <option value="GDE cell">GDE cell</option>
+                            <option value="MEA cell">MEA cell</option>
+                            <option value="zero gap cell">Zero gap cell</option>
+                            <option value="coin cell">Coin cell</option>
+                            <option value="scanning droplet cell">Scanning droplet cell</option>
+                            <option value="custom cell">Custom cell</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cell-manufacturer">Manufacturer</label>
+                        <input type="text" id="dd-cell-manufacturer" placeholder="e.g. home-made, Scribner">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cell-temperature">Temperature (°C)</label>
+                        <input type="text" id="dd-cell-temperature" placeholder="e.g. 25">
+                    </div>
+                    <div class="form-group">
+                        <label>Torque</label>
+                        <div class="input-row">
+                            <input type="text" id="dd-cell-torque" placeholder="e.g. 0.1">
+                            <select id="dd-cell-torque-unit" style="width:120px;">
+                                <option value="N m">N m</option>
+                                <option value="lbf in">lbf in</option>
+                                <option value="lbf ft">lbf ft</option>
+                            </select>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Electrode Configuration & Reference -->
+                <section class="section">
+                    <h2>Electrode Configuration</h2>
+                    <div class="form-group">
+                        <label for="dd-electrode-config">Configuration</label>
+                        <select id="dd-electrode-config" onchange="ddToggleRefElectrode()">
+                            <option value="two-electrode">Two-electrode</option>
+                            <option value="three-electrode">Three-electrode</option>
+                        </select>
+                    </div>
+                    <div id="dd-ref-electrode-fields" style="display:none;">
+                        <div class="form-group">
+                            <label for="dd-ref-electrode-mfid">Reference Electrode MFID</label>
+                            <div class="input-row">
+                                <input type="text" id="dd-ref-electrode-mfid" placeholder="Scan reference electrode MFID"
+                                       oninput="ddClearName('ref-electrode')"
+                                       onkeydown="if(event.key==='Enter'){event.preventDefault();ddLookupSample('ref-electrode');}">
+                                <button class="btn btn-primary" type="button" onclick="ddLookupSample('ref-electrode')">Lookup</button>
+                            </div>
+                            <div id="dd-ref-electrode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="dd-ref-electrode-potential">Reference Electrode Potential (V vs SHE)</label>
+                            <input type="text" id="dd-ref-electrode-potential" placeholder="e.g. 0.197">
+                        </div>
+                        <div class="form-group">
+                            <label for="dd-ir-compensation">iR Compensation (Ω)</label>
+                            <input type="text" id="dd-ir-compensation" placeholder="e.g. 5.2, n/a">
+                        </div>
+                    </div>
+                </section>
+
+                <!-- GC -->
+                <section class="section">
+                    <h2>GC Setup</h2>
+                    <div class="form-group">
+                        <label for="dd-gc-carrier-gas-1">Carrier Gas 1</label>
+                        <select id="dd-gc-carrier-gas-1">
+                            <option value="Ar">Ar</option>
+                            <option value="N2">N2</option>
+                            <option value="He">He</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-gc-carrier-gas-2">Carrier Gas 2</label>
+                        <select id="dd-gc-carrier-gas-2">
+                            <option value="n/a">n/a</option>
+                            <option value="Ar">Ar</option>
+                            <option value="N2">N2</option>
+                            <option value="He">He</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-gc-sample-loop">Sample Loop Volume (µL)</label>
+                        <input type="text" id="dd-gc-sample-loop" placeholder="e.g. 1000">
+                    </div>
+                </section>
+
+                <!-- Membrane -->
+                <section class="section">
+                    <h2>Membrane</h2>
+                    <div class="form-group">
+                        <label for="dd-membrane-mfid">Membrane MFID</label>
+                        <div class="input-row">
+                            <input type="text" id="dd-membrane-mfid" placeholder="Scan membrane MFID"
+                                   oninput="ddClearName('membrane')"
+                                   onkeydown="if(event.key==='Enter'){event.preventDefault();ddLookupSample('membrane');}">
+                            <button class="btn btn-primary" type="button" onclick="ddLookupSample('membrane')">Lookup</button>
+                        </div>
+                        <div id="dd-membrane-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                    </div>
+                </section>
+
+            </div>
+            <div class="right-panel">
+
+                <!-- Anode -->
+                <section class="section">
+                    <h2>Anode</h2>
+                    <div class="form-group">
+                        <label for="dd-anode-type">Electrode Type</label>
+                        <select id="dd-anode-type">
+                            <option value="">Select…</option>
+                            <option value="GDE">GDE</option>
+                            <option value="thin film">Thin film</option>
+                            <option value="patterned film">Patterned film</option>
+                            <option value="nanoparticle">Nanoparticle</option>
+                            <option value="foil">Foil</option>
+                            <option value="mesh">Mesh</option>
+                            <option value="RDE">RDE</option>
+                            <option value="RRDE">RRDE</option>
+                            <option value="pellet">Pellet</option>
+                            <option value="single crystal">Single crystal</option>
+                            <option value="MEA">MEA</option>
+                            <option value="flow field plate">Flow field plate</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-geometric-area">Geometric Surface Area (cm²)</label>
+                        <input type="text" id="dd-anode-geometric-area" placeholder="e.g. 4">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-gasket-material">Gasket Material</label>
+                        <input type="text" id="dd-anode-gasket-material" placeholder="e.g. silicone, PTFE, Viton">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-gasket-thickness">Gasket Thickness (µm)</label>
+                        <input type="text" id="dd-anode-gasket-thickness" placeholder="e.g. 500">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-feed-gas">Feed Gas</label>
+                        <select id="dd-anode-feed-gas">
+                            <option value="n/a">n/a</option>
+                            <option value="CO2">CO2</option>
+                            <option value="N2">N2</option>
+                            <option value="H2">H2</option>
+                            <option value="Ar">Ar</option>
+                            <option value="O2">O2</option>
+                            <option value="Air">Air</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-feed-gas-flow">Feed Gas Flow Rate (sccm)</label>
+                        <input type="text" id="dd-anode-feed-gas-flow" placeholder="e.g. 5, n/a">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-outlet-gas-flow">Outlet Gas Flow Rate (sccm)</label>
+                        <input type="text" id="dd-anode-outlet-gas-flow" placeholder="e.g. 4.5, n/a">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-electrolyte-mfid">Electrolyte MFID</label>
+                        <div class="input-row">
+                            <input type="text" id="dd-anode-electrolyte-mfid" placeholder="Scan electrolyte MFID"
+                                   oninput="ddClearName('anode-electrolyte')"
+                                   onkeydown="if(event.key==='Enter'){event.preventDefault();ddLookupSample('anode-electrolyte');}">
+                            <button class="btn btn-primary" type="button" onclick="ddLookupSample('anode-electrolyte')">Lookup</button>
+                        </div>
+                        <div id="dd-anode-electrolyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-anode-electrolyte-volume">Electrolyte Volume (mL)</label>
+                        <input type="text" id="dd-anode-electrolyte-volume" placeholder="e.g. 100">
+                    </div>
+                </section>
+
+                <!-- Cathode -->
+                <section class="section">
+                    <h2>Cathode</h2>
+                    <div class="form-group">
+                        <label for="dd-cathode-type">Electrode Type</label>
+                        <select id="dd-cathode-type">
+                            <option value="">Select…</option>
+                            <option value="GDE">GDE</option>
+                            <option value="thin film">Thin film</option>
+                            <option value="patterned film">Patterned film</option>
+                            <option value="nanoparticle">Nanoparticle</option>
+                            <option value="foil">Foil</option>
+                            <option value="mesh">Mesh</option>
+                            <option value="RDE">RDE</option>
+                            <option value="RRDE">RRDE</option>
+                            <option value="pellet">Pellet</option>
+                            <option value="single crystal">Single crystal</option>
+                            <option value="MEA">MEA</option>
+                            <option value="flow field plate">Flow field plate</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-geometric-area">Geometric Surface Area (cm²)</label>
+                        <input type="text" id="dd-cathode-geometric-area" placeholder="e.g. 4">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-gasket-material">Gasket Material</label>
+                        <input type="text" id="dd-cathode-gasket-material" placeholder="e.g. silicone, PTFE, Viton">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-gasket-thickness">Gasket Thickness (µm)</label>
+                        <input type="text" id="dd-cathode-gasket-thickness" placeholder="e.g. 250">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-feed-gas">Feed Gas</label>
+                        <select id="dd-cathode-feed-gas">
+                            <option value="n/a">n/a</option>
+                            <option value="CO2">CO2</option>
+                            <option value="N2">N2</option>
+                            <option value="H2">H2</option>
+                            <option value="Ar">Ar</option>
+                            <option value="O2">O2</option>
+                            <option value="Air">Air</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-feed-gas-flow">Feed Gas Flow Rate (sccm)</label>
+                        <input type="text" id="dd-cathode-feed-gas-flow" placeholder="e.g. 5, n/a">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-outlet-gas-flow">Outlet Gas Flow Rate (sccm)</label>
+                        <input type="text" id="dd-cathode-outlet-gas-flow" placeholder="e.g. 4.5, n/a">
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-electrolyte-mfid">Electrolyte MFID</label>
+                        <div class="input-row">
+                            <input type="text" id="dd-cathode-electrolyte-mfid" placeholder="Scan electrolyte MFID"
+                                   oninput="ddClearName('cathode-electrolyte')"
+                                   onkeydown="if(event.key==='Enter'){event.preventDefault();ddLookupSample('cathode-electrolyte');}">
+                            <button class="btn btn-primary" type="button" onclick="ddLookupSample('cathode-electrolyte')">Lookup</button>
+                        </div>
+                        <div id="dd-cathode-electrolyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="dd-cathode-electrolyte-volume">Electrolyte Volume (mL)</label>
+                        <input type="text" id="dd-cathode-electrolyte-volume" placeholder="e.g. 100">
+                    </div>
+                </section>
+
             </div>
         </div>
-        <div style="overflow:auto; max-height:600px;">
-            <table class="preview-table" style="table-layout:fixed; width:100%;">
-                <thead>
-                    <tr>
-                        <th style="width:140px;">Date</th>
-                        <th style="width:160px;">User</th>
-                        <th style="width:200px;">Dataset Name</th>
-                        <th style="width:160px;">Measurement</th>
-                        <th style="width:130px;">Data Type</th>
-                        <th style="width:220px;">Dataset ID</th>
-                        <th>Comment</th>
-                    </tr>
-                </thead>
-                <tbody id="recent-table-body">
-                    <tr><td colspan="7">Loading datasets…</td></tr>
-                </tbody>
-            </table>
+
+        <div class="button-row" style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary" style="font-size:15px; padding:10px 20px;">Create Default Dataset</button>
         </div>
-    </section>
+    </form>
+
+    <div id="created-default-dataset" class="dataset-saved hidden" style="margin-top:16px;">
+        <div class="dataset-saved-name" id="created-default-dataset-name"></div>
+        <div class="dataset-saved-id" id="created-default-dataset-id"></div>
+        <div id="created-default-dataset-link" style="margin-top:6px;"></div>
+    </div>
 </div>
+
 {% endblock %}
 
 {% block scripts %}
@@ -214,4 +814,5 @@
 {{ vite_entry('instrument') }}
 <script src="{{ url_for('static', filename='js/uploader_common.js') }}"></script>
 <script src="{{ url_for('static', filename='js/b30_gc_ec.js') }}"></script>
+<script src="{{ url_for('static', filename='js/electrolyte.js') }}"></script>
 {% endblock %}

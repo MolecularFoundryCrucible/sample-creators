@@ -1,148 +1,40 @@
 // B30 GC-EC preview and upload script.
 
-let currentPrimarySample = null;
 let currentPreviewPacket = null;
 let currentPreviewPrepareData = null;
+
+// Multipart fetch wrapper that normalises errors the same way api() does (fix 5).
+async function apiFetch(url, formData) {
+    const res = await fetch(url, { method: 'POST', body: formData });
+    const data = await res.json();
+    if (!res.ok) {
+        const err = new Error(data.error || `Request failed (${res.status})`);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+    }
+    return data;
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
     await loadUserState();
     await populatePrinterSelect('printer-select');
+    await Promise.all([
+        populatePrinterSelect('cell-design-printer'),
+        populatePrinterSelect('membrane-printer'),
+        populatePrinterSelect('ref-electrode-printer'),
+    ]);
 });
 
-// ========== Primary Sample Handling ==========
-
-async function lookupPrimarySample() {
-    const val = document.getElementById('sample_barcode').value.trim();
-    const status = document.getElementById('sample-status');
-    if (!val) {
-        status.textContent = 'Enter a barcode or sample name';
-        return;
-    }
-    status.textContent = 'Looking up…';
-    try {
-        const res = await api('/b30-gc-ec/api/lookup-sample', 'POST', {
-            sample_unique_id: val,
-            sample_name: val,
-        });
-        currentPrimarySample = res;
-        status.textContent = `✓ Found: ${res.sample_name} (${res.unique_id})`;
-        populatePrimarySampleFields(res);
-        showPrimarySamplePanel('found');
-    } catch (e) {
-        if (e.status === 409 && e.data?.candidates) {
-            showAmbiguousSampleModal(e.data.candidates, (selected) => {
-                currentPrimarySample = selected;
-                document.getElementById('sample_barcode').value = selected.unique_id;
-                status.textContent = `✓ Selected: ${selected.sample_name} (${selected.unique_id})`;
-                populatePrimarySampleFields(selected);
-                showPrimarySamplePanel('found');
-            });
-            status.textContent = 'Multiple candidates found — select from popup.';
-            return;
-        }
-        currentPrimarySample = null;
-        status.textContent = 'Sample not found. Fill details below to create.';
-        showPrimarySamplePanel('create');
+// Called when the shared project select changes — covers all tabs.
+async function gcEcSetProject() {
+    await setProject();
+    if (typeof checkElectrolyteName === 'function') {
+        checkElectrolyteName();
     }
 }
 
-function clearPrimarySample() {
-    currentPrimarySample = null;
-    document.getElementById('sample_barcode').value = '';
-    document.getElementById('sample_name').value = '';
-    document.getElementById('sample_type').value = '';
-    document.getElementById('sample_description').value = '';
-    document.getElementById('sample-status').textContent = '';
-    showPrimarySamplePanel('hidden');
-}
-
-function populatePrimarySampleFields(sample) {
-    document.getElementById('sample_name').value = sample.sample_name || '';
-    document.getElementById('sample_name_text').textContent = sample.sample_name || '';
-    document.getElementById('sample_type').value = sample.sample_type || '';
-    document.getElementById('sample_type_text').textContent = sample.sample_type || '';
-    document.getElementById('sample_description').value = sample.description || '';
-    document.getElementById('sample_description_text').textContent = sample.description || '';
-}
-
-function showPrimarySamplePanel(mode) {
-    const panel = document.getElementById('sample-detail-panel');
-    const header = document.getElementById('sample-panel-header');
-    const createRow = document.getElementById('create-btn-row');
-    const fieldIds = ['sample_name', 'sample_type', 'sample_description'];
-
-    if (mode === 'hidden') {
-        panel.classList.add('hidden');
-        return;
-    }
-    panel.classList.remove('hidden');
-    if (mode === 'found') {
-        header.textContent = 'Sample Details';
-        createRow.classList.add('hidden');
-        for (const id of fieldIds) {
-            document.getElementById(id).classList.add('hidden');
-            document.getElementById(id + '_text').classList.remove('hidden');
-        }
-    } else {
-        header.textContent = 'Create New Sample';
-        createRow.classList.remove('hidden');
-        for (const id of fieldIds) {
-            document.getElementById(id).classList.remove('hidden');
-            document.getElementById(id + '_text').classList.add('hidden');
-        }
-    }
-}
-
-async function createPrimarySample() {
-    const name = document.getElementById('sample_name').value.trim();
-    const type = document.getElementById('sample_type').value.trim();
-    const desc = document.getElementById('sample_description').value.trim();
-    if (!name || !type) {
-        showAlert('warning', 'Sample Name and Type are required');
-        return;
-    }
-    try {
-        const res = await api('/b30-gc-ec/api/create-sample', 'POST', {
-            sample_name: name,
-            sample_type: type,
-            description: desc,
-        });
-        currentPrimarySample = res;
-        document.getElementById('sample_barcode').value = res.unique_id;
-        document.getElementById('sample-status').textContent = `✓ Created: ${res.sample_name} (${res.unique_id})`;
-        populatePrimarySampleFields(res);
-        showPrimarySamplePanel('found');
-        showAlert('success', `Created sample ${res.sample_name}`);
-    } catch (e) {
-        showAlert('error', `Sample creation failed: ${e.message}`);
-    }
-}
-
-async function printPrimarySampleBarcode() {
-    const printer = document.getElementById('printer-select').value;
-    if (!printer) {
-        showAlert('warning', 'Please select a printer');
-        return;
-    }
-    const sampleId = currentPrimarySample?.unique_id || document.getElementById('sample_barcode').value.trim();
-    const sampleName = currentPrimarySample?.sample_name || '';
-    if (!sampleId) {
-        showAlert('warning', 'No sample to print');
-        return;
-    }
-    try {
-        await api('/b30-gc-ec/api/print-barcode', 'POST', {
-            printer_id: printer,
-            sample_id: sampleId,
-            sample_name: sampleName,
-        });
-        showAlert('success', `Print job sent to ${printer}`);
-    } catch (e) {
-        showAlert('error', `Print failed: ${e.message}`);
-    }
-}
-
-// ========== Required Material Samples Handling ==========
+// ========== Material Sample Lookup ==========
 
 function gcMaterialChanged(kind) {
     const nameEl = document.getElementById(`gc-${kind}-name`);
@@ -176,7 +68,59 @@ async function gcLookupMaterial(kind) {
     }
 }
 
+// ========== Default Dataset Auto-Load ==========
+
+async function gcLookupDefaultDataset() {
+    const mfidEl = document.getElementById('gc-default-parameters-mfid');
+    const statusEl = document.getElementById('gc-default-dataset-status');
+    const mfid = mfidEl.value.trim();
+    if (!mfid) return;
+    statusEl.textContent = 'Loading…';
+    statusEl.style.color = '#4a5568';
+    try {
+        const res = await api('/b30-gc-ec/api/lookup-dataset', 'POST', { dataset_mfid: mfid });
+        statusEl.textContent = `✓ ${res.dataset_name}`;
+        statusEl.style.color = '#22543d';
+
+        // Auto-populate sample MFIDs from the dataset's scientific metadata
+        const meta = res.scientific_metadata || {};
+        const autoFill = [
+            [meta?.anode?.electrolyte_mfid,          'anolyte'],
+            [meta?.cathode?.electrolyte_mfid,         'catholyte'],
+            [meta?.cell?.sample_mfid,                 'cell-design'],
+            [meta?.membrane?.sample_mfid,             'membrane'],
+            [meta?.reference_electrode?.sample_mfid,  'ref-electrode'],
+        ];
+        for (const [val, kind] of autoFill) {
+            if (val) {
+                const input = document.getElementById(`gc-${kind}-mfid`);
+                if (input && !input.value.trim()) {
+                    input.value = val;
+                    gcMaterialChanged(kind);
+                    gcLookupMaterial(kind);
+                }
+            }
+        }
+    } catch (e) {
+        statusEl.textContent = `Lookup failed: ${e.message}`;
+        statusEl.style.color = '#9b2c2c';
+    }
+}
+
+function gcClearDefaultDataset() {
+    document.getElementById('gc-default-parameters-mfid').value = '';
+    const statusEl = document.getElementById('gc-default-dataset-status');
+    statusEl.textContent = '';
+}
+
 // ========== Preview & Upload Flow ==========
+
+function gcAutoFillDatasetName(input) {
+    const nameEl = document.getElementById('gc-dataset-name');
+    if (nameEl && !nameEl.value.trim() && input.files?.length) {
+        nameEl.value = input.files[0].name.replace(/\.[^/.]+$/, '');
+    }
+}
 
 async function startPreviewAndUpload() {
     if (!currentUserState || !currentUserState.selected_project) {
@@ -191,19 +135,31 @@ async function startPreviewAndUpload() {
     }
 
     const anodeMfid = document.getElementById('gc-anode-mfid').value.trim();
+    const anolyteMfid = document.getElementById('gc-anolyte-mfid').value.trim();
     const cathodeMfid = document.getElementById('gc-cathode-mfid').value.trim();
-    const electrolyteMfid = document.getElementById('gc-electrolyte-mfid').value.trim();
-
-    if (!anodeMfid || !cathodeMfid || !electrolyteMfid) {
-        showAlert('warning', 'All three material sample MFIDs (Anode, Cathode, Electrolyte) are required.');
-        return;
-    }
+    const catholyteMfid = document.getElementById('gc-catholyte-mfid').value.trim();
+    const cellDesignMfid = document.getElementById('gc-cell-design-mfid').value.trim();
+    const membraneMfid = document.getElementById('gc-membrane-mfid').value.trim();
+    const refElectrodeMfid = document.getElementById('gc-ref-electrode-mfid').value.trim();
+    const defaultDatasetMfid = document.getElementById('gc-default-parameters-mfid').value.trim();
 
     const requestedIngestor = document.getElementById('gc-ingestor').value;
     const comments = document.getElementById('gc-comments').value.trim();
     const rawKeywords = document.getElementById('gc-keywords').value;
     const keywords = rawKeywords.split(',').map(s => s.trim()).filter(Boolean);
 
+    // ── Direct upload (no Vite bundle) ──────────────────────────────────────
+    if (!window.InstrumentParsers?.computeBlobSha256) {
+        await gcDirectUpload({
+            files, anodeMfid, anolyteMfid, cathodeMfid, catholyteMfid,
+            cellDesignMfid, membraneMfid, refElectrodeMfid,
+            defaultDatasetMfid,
+            requestedIngestor, comments, keywords,
+        });
+        return;
+    }
+
+    // ── Full preview flow (requires Vite bundle) ─────────────────────────────
     showAlert('info', 'Reading files and generating preview…');
 
     try {
@@ -217,15 +173,21 @@ async function startPreviewAndUpload() {
         // 3. Prepare preview on backend (read-only)
         const prepareRes = await api('/b30-gc-ec/api/prepare-preview', 'POST', {
             first_file_sha256: firstSha,
-            anode_sample_mfid: anodeMfid,
-            cathode_sample_mfid: cathodeMfid,
-            electrolyte_sample_mfid: electrolyteMfid,
+            anode_sample_mfid: anodeMfid || null,
+            anolyte_sample_mfid: anolyteMfid || null,
+            cathode_sample_mfid: cathodeMfid || null,
+            catholyte_sample_mfid: catholyteMfid || null,
+            cell_design_sample_mfid: cellDesignMfid || null,
+            membrane_sample_mfid: membraneMfid || null,
+            ref_electrode_sample_mfid: refElectrodeMfid || null,
+            default_dataset_mfid: defaultDatasetMfid || null,
         });
 
-        // 4. Merge resolved materials, comments, keywords into packet
-        packet.scientific_metadata.anode_material = prepareRes.resolved_materials.anode_material;
-        packet.scientific_metadata.cathode_material = prepareRes.resolved_materials.cathode_material;
-        packet.scientific_metadata.electrolyte = prepareRes.resolved_materials.electrolyte;
+        // 4. Merge resolved materials into packet scientific metadata
+        const rm = prepareRes.resolved_materials || {};
+        for (const [key, val] of Object.entries(rm)) {
+            if (val) packet.scientific_metadata[key] = val;
+        }
         if (comments) {
             packet.scientific_metadata.comments = comments;
         }
@@ -238,16 +200,10 @@ async function startPreviewAndUpload() {
 
         // 5. Open rich Preview Modal
         renderPreviewModal({
-            packet,
-            collisions,
-            per_file,
-            skipped,
-            prepareRes,
-            files,
-            anodeMfid,
-            cathodeMfid,
-            electrolyteMfid,
-            requestedIngestor,
+            packet, collisions, per_file, skipped, prepareRes, files,
+            anodeMfid, anolyteMfid, cathodeMfid, catholyteMfid,
+            cellDesignMfid, membraneMfid, refElectrodeMfid,
+            defaultDatasetMfid, requestedIngestor,
         });
 
     } catch (e) {
@@ -255,8 +211,63 @@ async function startPreviewAndUpload() {
     }
 }
 
+async function gcDirectUpload({ files, anodeMfid, anolyteMfid, cathodeMfid, catholyteMfid,
+                                cellDesignMfid, membraneMfid, refElectrodeMfid,
+                                defaultDatasetMfid,
+                                requestedIngestor, comments, keywords }) {
+    const datasetName = document.getElementById('gc-dataset-name')?.value.trim()
+        || files[0].name.replace(/\.[^/.]+$/, '');
+
+    const progressSection = document.getElementById('section-progress');
+    const progressEl = document.getElementById('gc-upload-progress');
+    const resultEl = document.getElementById('gc-upload-result');
+    progressSection.classList.remove('hidden');
+    resultEl.innerHTML = '';
+    try { progressSection.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); } catch {}
+
+    const progressCtrl = renderSingleUploadProgress(progressEl, {
+        label: `Uploading ${files.length} file(s) to Crucible…`,
+        detail: 'Sending files to server…',
+    });
+    const releaseGuard = beginUploadTabGuard();
+
+    try {
+        const form = new FormData();
+        form.append('dataset_name', datasetName);
+        form.append('keywords', keywords.join(','));
+        form.append('comments', comments);
+        form.append('ingestor', requestedIngestor || '');
+        if (anodeMfid)          form.append('anode_sample_mfid',        anodeMfid);
+        if (anolyteMfid)        form.append('anolyte_sample_mfid',      anolyteMfid);
+        if (cathodeMfid)        form.append('cathode_sample_mfid',      cathodeMfid);
+        if (catholyteMfid)      form.append('catholyte_sample_mfid',    catholyteMfid);
+        if (cellDesignMfid)     form.append('cell_design_sample_mfid',  cellDesignMfid);
+        if (membraneMfid)       form.append('membrane_sample_mfid',     membraneMfid);
+        if (refElectrodeMfid)   form.append('ref_electrode_sample_mfid', refElectrodeMfid);
+        if (defaultDatasetMfid) form.append('default_dataset_mfid',     defaultDatasetMfid);
+        for (const f of files) form.append('files', f);
+
+        const json = await apiFetch('/b30-gc-ec/api/direct-upload', form);
+
+        progressCtrl.update({ label: 'Upload Complete', detail: '', percent: 100, isDone: true });
+        progressCtrl.hideNotice();
+        resultEl.innerHTML = `<div class="alert alert-success" style="margin-top:10px;">
+            <strong>Upload Complete!</strong> Dataset: <code>${escapeHtml(json.dataset_mfid)}</code><br>
+            <a href="${escapeHtml(json.hub_url)}" target="_blank" style="font-weight:700; color:#1a365d; text-decoration:underline;">
+                View Dataset in Crucible Hub &rarr;
+            </a>
+        </div>`;
+        showAlert('success', `Uploaded: ${json.dataset_name} (${json.dataset_mfid})`, { linkUrl: json.hub_url });
+    } catch (e) {
+        progressEl.innerHTML = `<div class="alert alert-error">Upload failed: ${escapeHtml(e.message)}</div>`;
+        showAlert('error', `Upload failed: ${e.message}`);
+    } finally {
+        releaseGuard();
+    }
+}
+
 function renderPreviewModal(opts) {
-    const { packet, collisions, per_file, skipped, prepareRes, files, anodeMfid, cathodeMfid, electrolyteMfid, requestedIngestor } = opts;
+    const { packet, collisions, per_file, skipped, prepareRes, files, anodeMfid, anolyteMfid, cathodeMfid, catholyteMfid, cellDesignMfid, membraneMfid, refElectrodeMfid, defaultDatasetMfid, requestedIngestor } = opts;
 
     const datasetDescriptors = window.InstrumentParsers.buildDatasetFormDescriptor(packet.dataset_fields);
     const metadataDescriptors = window.InstrumentParsers.buildFormDescriptor(packet.scientific_metadata);
@@ -365,14 +376,26 @@ function renderPreviewModal(opts) {
         html += '</div></details>';
     }
 
-    // Material Samples Resolved Context
-    html += '<div style="margin-top:14px; background:#f7fafc; padding:10px; border-radius:4px; border:1px solid #e2e8f0;">';
-    html += '<strong>Linked Material Samples:</strong>';
-    html += '<ul style="margin:4px 0 0 16px; padding:0;">';
-    html += `<li><strong>Anode:</strong> ${escapeHtml(prepareRes.resolved_materials.anode_material.sample_name)} (<code>${escapeHtml(anodeMfid)}</code>)</li>`;
-    html += `<li><strong>Cathode:</strong> ${escapeHtml(prepareRes.resolved_materials.cathode_material.sample_name)} (<code>${escapeHtml(cathodeMfid)}</code>)</li>`;
-    html += `<li><strong>Electrolyte:</strong> ${escapeHtml(prepareRes.resolved_materials.electrolyte.sample_name)} (<code>${escapeHtml(electrolyteMfid)}</code>)</li>`;
-    html += '</ul></div>';
+    // Linked samples summary
+    const rm = prepareRes.resolved_materials || {};
+    const sampleRows = [
+        ['Anode',             anodeMfid,        rm.anode_material],
+        ['Anolyte',           anolyteMfid,      rm.anolyte],
+        ['Cathode',           cathodeMfid,      rm.cathode_material],
+        ['Catholyte',         catholyteMfid,    rm.catholyte],
+        ['Cell Design',       cellDesignMfid,   rm.cell_design],
+        ['Membrane',          membraneMfid,     rm.membrane],
+        ['Reference Electrode', refElectrodeMfid, rm.reference_electrode],
+    ].filter(([, mfid]) => mfid);
+    if (sampleRows.length) {
+        html += '<div style="margin-top:14px; background:#f7fafc; padding:10px; border-radius:4px; border:1px solid #e2e8f0;">';
+        html += '<strong>Linked Samples:</strong><ul style="margin:4px 0 0 16px; padding:0;">';
+        sampleRows.forEach(([label, mfid, resolved]) => {
+            const name = resolved?.sample_name || '(not resolved)';
+            html += `<li><strong>${escapeHtml(label)}:</strong> ${escapeHtml(name)} (<code>${escapeHtml(mfid)}</code>)</li>`;
+        });
+        html += '</ul></div>';
+    }
 
     html += '</div>';
 
@@ -409,8 +432,13 @@ function renderPreviewModal(opts) {
             metadataDescriptors,
             files,
             anodeMfid,
+            anolyteMfid,
             cathodeMfid,
-            electrolyteMfid,
+            catholyteMfid,
+            cellDesignMfid,
+            membraneMfid,
+            refElectrodeMfid,
+            defaultDatasetMfid,
             requestedIngestor,
             per_file,
         });
@@ -428,7 +456,7 @@ function restoreModalStyle() {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { packet, prepareRes, datasetDescriptors, metadataDescriptors, files, anodeMfid, cathodeMfid, electrolyteMfid, requestedIngestor, per_file } = opts;
+    const { packet, prepareRes, datasetDescriptors, metadataDescriptors, files, anodeMfid, anolyteMfid, cathodeMfid, catholyteMfid, cellDesignMfid, membraneMfid, refElectrodeMfid, defaultDatasetMfid, requestedIngestor, per_file } = opts;
 
     // Collect edited dataset fields
     const datasetEdits = {};
@@ -471,12 +499,11 @@ async function executeConfirmAndUpload(opts) {
         files: per_file,
     };
 
-    // Re-attach authoritative material sample objects
-    packet.scientific_metadata.anode_material = prepareRes.resolved_materials.anode_material;
-    packet.scientific_metadata.cathode_material = prepareRes.resolved_materials.cathode_material;
-    packet.scientific_metadata.electrolyte = prepareRes.resolved_materials.electrolyte;
-
-    const primarySampleId = currentPrimarySample?.unique_id || document.getElementById('sample_barcode').value.trim() || null;
+    // Re-attach authoritative resolved material objects
+    const rm = prepareRes.resolved_materials || {};
+    for (const [key, val] of Object.entries(rm)) {
+        if (val) packet.scientific_metadata[key] = val;
+    }
 
     const progressSection = document.getElementById('section-progress');
     const progressEl = document.getElementById('gc-upload-progress');
@@ -501,10 +528,14 @@ async function executeConfirmAndUpload(opts) {
             dataset_fields: packet.dataset_fields,
             scientific_metadata: packet.scientific_metadata,
             keywords: packet.keywords,
-            sample_unique_id: primarySampleId,
-            anode_sample_mfid: anodeMfid,
-            cathode_sample_mfid: cathodeMfid,
-            electrolyte_sample_mfid: electrolyteMfid,
+            anode_sample_mfid: anodeMfid || null,
+            anolyte_sample_mfid: anolyteMfid || null,
+            cathode_sample_mfid: cathodeMfid || null,
+            catholyte_sample_mfid: catholyteMfid || null,
+            cell_design_sample_mfid: cellDesignMfid || null,
+            membrane_sample_mfid: membraneMfid || null,
+            ref_electrode_sample_mfid: refElectrodeMfid || null,
+            default_dataset_mfid: defaultDatasetMfid || null,
         });
 
         const datasetMfid = confirmRes.dataset_mfid;
@@ -577,21 +608,326 @@ async function executeConfirmAndUpload(opts) {
     }
 }
 
-// ========== Logbook Functions ==========
+// ========== Simple Sample Tabs (Cell Design, Membrane, Reference Electrode) ==========
 
-async function loadRecentDatasets() {
-    const tbody = document.getElementById('recent-table-body');
-    if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="7">Loading datasets…</td></tr>';
+// Map tab key → config driving createSimpleSample
+const SIMPLE_SAMPLE_CONFIGS = {
+    'cell-design': {
+        endpoint: '/b30-gc-ec/api/create-cell-design',
+        nameId: 'cell-design-name',
+        extraPayload: () => ({
+            cell_type: document.getElementById('cell-design-type').value,
+            active_area_cm2: document.getElementById('cell-design-area').value.trim(),
+            description: document.getElementById('cell-design-description').value.trim(),
+        }),
+        fileGroups: [
+            { inputId: 'cell-design-anode-files',   label: 'Anode Endplate',   progressId: 'cell-design-anode-progress',   measurement: 'cell design anode endplate' },
+            { inputId: 'cell-design-cathode-files',  label: 'Cathode Endplate', progressId: 'cell-design-cathode-progress', measurement: 'cell design cathode endplate' },
+            { inputId: 'cell-design-gasket-files',   label: 'Gaskets',          progressId: 'cell-design-gasket-progress',  measurement: 'cell design gaskets' },
+        ],
+        printerId: 'cell-design-printer',
+        createdContainerId: 'created-cell-design',
+        createdNameId: 'created-cell-design-name',
+        createdIdId: 'created-cell-design-id',
+        printBtnId: 'print-cell-design',
+        formId: 'cell-design-form',
+    },
+    'membrane': {
+        endpoint: '/b30-gc-ec/api/create-membrane',
+        nameId: 'membrane-name',
+        extraPayload: () => ({
+            membrane_type: document.getElementById('membrane-type').value.trim(),
+            thickness_um: document.getElementById('membrane-thickness').value.trim(),
+            acquisition_date: document.getElementById('membrane-acquisition-date').value.trim(),
+            date_package_opened: document.getElementById('membrane-package-opened').value.trim(),
+            storage_method: document.getElementById('membrane-storage-method').value.trim(),
+            pretreatment_method: document.getElementById('membrane-pretreatment').value.trim(),
+            purchase_order_number: document.getElementById('membrane-purchase-order').value.trim(),
+            batch_number: document.getElementById('membrane-batch-number').value.trim(),
+            description: document.getElementById('membrane-description').value.trim(),
+        }),
+        printerId: 'membrane-printer',
+        createdContainerId: 'created-membrane',
+        createdNameId: 'created-membrane-name',
+        createdIdId: 'created-membrane-id',
+        printBtnId: 'print-membrane',
+        formId: 'membrane-form',
+    },
+    'ref-electrode': {
+        endpoint: '/b30-gc-ec/api/create-reference-electrode',
+        nameId: 'ref-electrode-name',
+        extraPayload: () => ({
+            electrode_type: document.getElementById('ref-electrode-type').value,
+            serial_number: document.getElementById('ref-electrode-serial').value.trim(),
+            potential_V_vs_SHE: document.getElementById('ref-electrode-potential').value.trim(),
+            date_first_used: document.getElementById('ref-electrode-date-first-used').value.trim(),
+            storage_solution: document.getElementById('ref-electrode-storage-solution').value.trim(),
+            filling_solution: document.getElementById('ref-electrode-filling-solution').value.trim(),
+            description: document.getElementById('ref-electrode-description').value.trim(),
+        }),
+        printerId: 'ref-electrode-printer',
+        createdContainerId: 'created-ref-electrode',
+        createdNameId: 'created-ref-electrode-name',
+        createdIdId: 'created-ref-electrode-id',
+        printBtnId: 'print-ref-electrode',
+        formId: 'ref-electrode-form',
+    },
+};
+
+const simpleSampleCreated = {};
+
+async function createSimpleSample(event, key) {
+    event.preventDefault();
+    const cfg = SIMPLE_SAMPLE_CONFIGS[key];
+    if (!cfg) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
+    }
+    const name = document.getElementById(cfg.nameId).value.trim();
+    if (!name) {
+        showAlert('warning', 'Name is required.');
+        return;
+    }
+
+    // Collect files before creating anything, so the sample is never created
+    // when no-upload-module errors would prevent attaching files.
+    let designFiles = [];
+    if (cfg.fileInputId) {
+        const fileInput = document.getElementById(cfg.fileInputId);
+        designFiles = Array.from(fileInput?.files || []);
+    }
+
+    const payload = { name, ...cfg.extraPayload() };
     try {
-        const rows = await fetchLogbookRows('/b30-gc-ec');
-        const cols = ['Date', 'User', 'Dataset Name', 'Measurement', 'Data Type', 'Dataset ID', 'Comment'];
-        renderLogbookTable(rows, 'recent-table-body', cols);
+        const res = await api(cfg.endpoint, 'POST', payload);
+        simpleSampleCreated[key] = { mfid: res.unique_id, name: res.sample_name };
+
+        // Upload CAD/design files via backend proxy (no Vite bundle needed)
+        if (designFiles.length && cfg.progressId) {
+            const progressEl = document.getElementById(cfg.progressId);
+            const progressCtrl = renderSingleUploadProgress(progressEl, {
+                label: `Uploading ${designFiles.length} file(s)`,
+                detail: 'Attaching design files…',
+            });
+            const releaseGuard = beginUploadTabGuard();
+            let uploadFailed = false;
+            try {
+                const form = new FormData();
+                form.append('dataset_mfid', res.dataset_id);
+                for (const f of designFiles) form.append('files', f);
+                const uploadJson = await apiFetch('/b30-gc-ec/api/upload-sample-files', form);
+                if (uploadJson.errors?.length) {
+                    throw new Error(uploadJson.errors.map(e => `${e.file}: ${e.error}`).join('; '));
+                }
+                progressCtrl.update({ label: 'Files attached', detail: '', percent: 100, isDone: true });
+                progressCtrl.hideNotice();
+            } catch (uploadErr) {
+                uploadFailed = true;
+                progressEl.innerHTML = `<div class="alert alert-error">File upload failed: ${escapeHtml(uploadErr.message)}<br>Sample was created: <code>${escapeHtml(res.unique_id)}</code></div>`;
+                showAlert('error', `File upload failed: ${uploadErr.message}`);
+                // Show sample info (MFID) but do NOT reset the form
+                document.getElementById(cfg.createdNameId).textContent = res.sample_name;
+                document.getElementById(cfg.createdIdId).textContent =
+                    `Sample: ${res.unique_id} · Record dataset: ${res.dataset_id}`;
+                document.getElementById(cfg.createdContainerId).classList.remove('hidden');
+                document.getElementById(cfg.printBtnId).disabled = false;
+            } finally {
+                releaseGuard();
+            }
+            if (uploadFailed) return;
+        }
+
+        // Handle per-group file uploads (creates one dataset per group)
+        if (cfg.fileGroups) {
+            for (const group of cfg.fileGroups) {
+                const fileInput = document.getElementById(group.inputId);
+                const groupFiles = Array.from(fileInput?.files || []);
+                if (!groupFiles.length) continue;
+
+                const progressEl = document.getElementById(group.progressId);
+                const progressCtrl = renderSingleUploadProgress(progressEl, {
+                    label: `Uploading ${groupFiles.length} file(s) — ${group.label}`,
+                    detail: 'Sending files…',
+                });
+                const releaseGuard = beginUploadTabGuard();
+                let groupFailed = false;
+                try {
+                    const form = new FormData();
+                    form.append('sample_mfid', res.unique_id);
+                    form.append('dataset_name', `${name} ${group.label}`);
+                    form.append('measurement', group.measurement || 'cell design files');
+                    for (const f of groupFiles) form.append('files', f);
+                    await apiFetch('/b30-gc-ec/api/create-sample-dataset', form);
+                    progressCtrl.update({ label: `${group.label} uploaded`, detail: '', percent: 100, isDone: true });
+                    progressCtrl.hideNotice();
+                } catch (uploadErr) {
+                    groupFailed = true;
+                    if (progressEl) progressEl.innerHTML = `<div class="alert alert-error">Upload failed (${escapeHtml(group.label)}): ${escapeHtml(uploadErr.message)}<br>Sample: <code>${escapeHtml(res.unique_id)}</code></div>`;
+                    showAlert('error', `Upload failed for ${group.label}: ${uploadErr.message}`);
+                    document.getElementById(cfg.createdNameId).textContent = res.sample_name;
+                    document.getElementById(cfg.createdIdId).textContent =
+                        `Sample: ${res.unique_id} · Record dataset: ${res.dataset_id}`;
+                    document.getElementById(cfg.createdContainerId).classList.remove('hidden');
+                    document.getElementById(cfg.printBtnId).disabled = false;
+                } finally {
+                    releaseGuard();
+                }
+                if (groupFailed) return;
+            }
+        }
+
+        document.getElementById(cfg.createdNameId).textContent = res.sample_name;
+        document.getElementById(cfg.createdIdId).textContent =
+            `Sample: ${res.unique_id} · Record dataset: ${res.dataset_id}`;
+        document.getElementById(cfg.createdContainerId).classList.remove('hidden');
+        document.getElementById(cfg.printBtnId).disabled = false;
+        showAlert('success', `Created ${key} sample: ${res.sample_name} (${res.unique_id})`);
+        document.getElementById(cfg.formId).reset();
     } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="7">Failed to load datasets: ${escapeHtml(e.message)}</td></tr>`;
+        showAlert('error', `Creation failed: ${e.message}`);
     }
 }
 
-function exportCsv() {
-    downloadLogbookCsv('/b30-gc-ec', 'b30_gc_ec_recent_datasets.csv');
+async function printSimpleSample(printerSelectId, key) {
+    const printer = document.getElementById(printerSelectId)?.value;
+    if (!printer) {
+        showAlert('warning', 'Please select a printer.');
+        return;
+    }
+    const created = simpleSampleCreated[key];
+    if (!created) {
+        showAlert('warning', 'No sample created yet.');
+        return;
+    }
+    try {
+        await api('/print/api/print-batch', 'POST', {
+            printer,
+            items: [created],
+        });
+        showAlert('success', `Print job sent to ${printer}`);
+    } catch (e) {
+        showAlert('error', `Print failed: ${e.message}`);
+    }
+}
+
+// ========== Default Dataset Tab ==========
+
+function ddVal(id) {
+    return (document.getElementById(id)?.value || '').trim();
+}
+
+const DD_LOOKUP = {
+    'cell':              { mfidId: 'dd-cell-mfid',              nameId: 'dd-cell-name' },
+    'membrane':          { mfidId: 'dd-membrane-mfid',          nameId: 'dd-membrane-name' },
+    'ref-electrode':     { mfidId: 'dd-ref-electrode-mfid',     nameId: 'dd-ref-electrode-name' },
+    'anode-electrolyte': { mfidId: 'dd-anode-electrolyte-mfid', nameId: 'dd-anode-electrolyte-name' },
+    'cathode-electrolyte':{ mfidId: 'dd-cathode-electrolyte-mfid', nameId: 'dd-cathode-electrolyte-name' },
+};
+
+function ddToggleRefElectrode() {
+    const isThree = document.getElementById('dd-electrode-config').value === 'three-electrode';
+    document.getElementById('dd-ref-electrode-fields').style.display = isThree ? '' : 'none';
+}
+
+function ddClearName(key) {
+    const cfg = DD_LOOKUP[key];
+    if (!cfg) return;
+    const el = document.getElementById(cfg.nameId);
+    if (el) { el.textContent = 'Not looked up'; el.style.color = '#718096'; }
+}
+
+async function ddLookupSample(key) {
+    const cfg = DD_LOOKUP[key];
+    if (!cfg) return;
+    const input = document.getElementById(cfg.mfidId);
+    const nameEl = document.getElementById(cfg.nameId);
+    const val = input?.value.trim();
+    if (!val) return;
+    nameEl.textContent = 'Looking up…';
+    nameEl.style.color = '#4a5568';
+    try {
+        const res = await api('/b30-gc-ec/api/lookup-sample', 'POST', { sample_unique_id: val });
+        input.value = res.unique_id;
+        nameEl.textContent = `✓ ${res.sample_name}`;
+        nameEl.style.color = '#22543d';
+    } catch (e) {
+        nameEl.textContent = `Lookup failed: ${e.message}`;
+        nameEl.style.color = '#9b2c2c';
+    }
+}
+
+async function createDefaultDataset(event) {
+    event.preventDefault();
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
+    }
+    const name = ddVal('dd-name');
+    if (!name) {
+        showAlert('warning', 'Dataset name is required.');
+        return;
+    }
+
+    const scientific_metadata = {
+        cell: {
+            sample_mfid: ddVal('dd-cell-mfid'),
+            type: ddVal('dd-cell-type'),
+            manufacturer: ddVal('dd-cell-manufacturer'),
+            temperature_C: ddVal('dd-cell-temperature'),
+            torque: ddVal('dd-cell-torque'),
+            torque_unit: ddVal('dd-cell-torque-unit'),
+        },
+        membrane: {
+            sample_mfid: ddVal('dd-membrane-mfid'),
+        },
+        anode: {
+            type: ddVal('dd-anode-type'),
+            geometric_surface_area_cm2: ddVal('dd-anode-geometric-area'),
+            gasket_material: ddVal('dd-anode-gasket-material'),
+            gasket_thickness_um: ddVal('dd-anode-gasket-thickness'),
+            feed_gas: ddVal('dd-anode-feed-gas'),
+            feed_gas_flow_rate_sccm: ddVal('dd-anode-feed-gas-flow'),
+            outlet_gas_flow_rate_sccm: ddVal('dd-anode-outlet-gas-flow'),
+            electrolyte_mfid: ddVal('dd-anode-electrolyte-mfid'),
+            electrolyte_volume_ml: ddVal('dd-anode-electrolyte-volume'),
+        },
+        cathode: {
+            type: ddVal('dd-cathode-type'),
+            geometric_surface_area_cm2: ddVal('dd-cathode-geometric-area'),
+            gasket_material: ddVal('dd-cathode-gasket-material'),
+            gasket_thickness_um: ddVal('dd-cathode-gasket-thickness'),
+            feed_gas: ddVal('dd-cathode-feed-gas'),
+            feed_gas_flow_rate_sccm: ddVal('dd-cathode-feed-gas-flow'),
+            outlet_gas_flow_rate_sccm: ddVal('dd-cathode-outlet-gas-flow'),
+            electrolyte_mfid: ddVal('dd-cathode-electrolyte-mfid'),
+            electrolyte_volume_ml: ddVal('dd-cathode-electrolyte-volume'),
+        },
+        electrode_configuration: ddVal('dd-electrode-config'),
+        reference_electrode: {
+            sample_mfid: ddVal('dd-ref-electrode-mfid'),
+            potential_V_vs_SHE: ddVal('dd-ref-electrode-potential'),
+        },
+        ir_compensation_ohm: ddVal('dd-ir-compensation'),
+        GC: {
+            carrier_gas_1: ddVal('dd-gc-carrier-gas-1'),
+            carrier_gas_2: ddVal('dd-gc-carrier-gas-2'),
+            sample_loop_volume_uL: ddVal('dd-gc-sample-loop'),
+        },
+    };
+
+    try {
+        const res = await api('/b30-gc-ec/api/create-default-dataset', 'POST', { name, scientific_metadata });
+        document.getElementById('created-default-dataset-name').textContent = res.dataset_name;
+        document.getElementById('created-default-dataset-id').textContent = `Dataset MFID: ${res.dataset_mfid}`;
+        const linkEl = document.getElementById('created-default-dataset-link');
+        if (res.hub_url) {
+            linkEl.innerHTML = `<a href="${escapeHtml(res.hub_url)}" target="_blank" style="font-weight:700; color:#1a365d; text-decoration:underline;">View in Crucible Hub &rarr;</a>`;
+        }
+        document.getElementById('created-default-dataset').classList.remove('hidden');
+        showAlert('success', `Created default dataset: ${res.dataset_name} (${res.dataset_mfid})`);
+        document.getElementById('default-dataset-form').reset();
+    } catch (e) {
+        showAlert('error', `Creation failed: ${e.message}`);
+    }
 }

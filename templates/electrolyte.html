@@ -60,8 +60,31 @@
                         <input type="text" id="electrolyte-concentration" placeholder="e.g. 1 M" required>
                     </div>
                     <div class="form-group">
-                        <label for="electrolyte-ph">pH</label>
-                        <input type="number" id="electrolyte-ph" min="0" max="14" step="any" required>
+                        <label for="electrolyte-ph">pH <span style="font-weight:400; color:#718096;">(optional)</span></label>
+                        <div class="input-row">
+                            <input type="number" id="electrolyte-ph" min="0" max="14" step="any" placeholder="0–14">
+                            <select id="electrolyte-ph-method" style="width:140px;">
+                                <option value="measured">Measured</option>
+                                <option value="calculated">Calculated</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="subsection-divider"></div>
+                <div class="subsection-header">Storage Location <span style="font-weight:400; color:#718096;">(optional)</span></div>
+                <div class="params-row">
+                    <div class="form-group">
+                        <label for="electrolyte-storage-building">Building</label>
+                        <input type="text" id="electrolyte-storage-building" placeholder="e.g. 67">
+                    </div>
+                    <div class="form-group">
+                        <label for="electrolyte-storage-room">Room</label>
+                        <input type="text" id="electrolyte-storage-room" placeholder="e.g. 3119">
+                    </div>
+                    <div class="form-group">
+                        <label for="electrolyte-storage-details">Details</label>
+                        <input type="text" id="electrolyte-storage-details" placeholder="e.g. fridge shelf 2">
                     </div>
                 </div>
 

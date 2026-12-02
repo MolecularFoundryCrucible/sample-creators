@@ -3,6 +3,7 @@ let duplicateChoice = null;
 let nameCheckToken = 0;
 let checkedName = '';
 let checkingName = '';
+let ingredientTypeOptions = [];
 
 document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('preparation-date').value = localDateString();
@@ -17,7 +18,39 @@ document.addEventListener('DOMContentLoaded', async () => {
         checkElectrolyteName();
     });
     await loadUserState();
+    await loadIngredientTypes();
 });
+
+async function loadIngredientTypes() {
+    try {
+        const res = await api('/electrolyte/api/ingredient-types', 'GET');
+        ingredientTypeOptions = res.types || [];
+    } catch (_) {
+        // Silently ignore — typeahead is best-effort
+    }
+}
+
+function attachIngredientTypeahead(input, resultsDiv) {
+    const close = () => resultsDiv.classList.add('hidden');
+
+    input.addEventListener('input', () => {
+        const q = input.value.trim().toLowerCase();
+        const matches = q ? ingredientTypeOptions.filter(t => t.toLowerCase().includes(q)).slice(0, 8) : [];
+        if (!matches.length) { close(); return; }
+        resultsDiv.innerHTML = matches.map(t =>
+            `<button type="button" class="typeahead-item">${escapeHtml(t)}</button>`
+        ).join('');
+        resultsDiv.querySelectorAll('button').forEach((btn, i) =>
+            btn.addEventListener('click', () => { input.value = matches[i]; close(); })
+        );
+        resultsDiv.classList.remove('hidden');
+    });
+
+    input.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    document.addEventListener('mousedown', e => {
+        if (!resultsDiv.contains(e.target) && e.target !== input) close();
+    });
+}
 
 function localDateString() {
     const now = new Date();
@@ -29,13 +62,21 @@ function addIngredientRow(type = '', amount = '') {
     const row = document.createElement('tr');
 
     const typeCell = document.createElement('td');
+    const typeWrapper = document.createElement('div');
+    typeWrapper.className = 'typeahead';
+    typeWrapper.style.position = 'relative';
     const typeInput = document.createElement('input');
     typeInput.type = 'text';
     typeInput.className = 'ingredient-type';
     typeInput.placeholder = 'e.g. KOH';
     typeInput.required = true;
     typeInput.value = type;
-    typeCell.appendChild(typeInput);
+    const typeResults = document.createElement('div');
+    typeResults.className = 'typeahead-results hidden';
+    typeWrapper.appendChild(typeInput);
+    typeWrapper.appendChild(typeResults);
+    attachIngredientTypeahead(typeInput, typeResults);
+    typeCell.appendChild(typeWrapper);
 
     const amountCell = document.createElement('td');
     const amountInput = document.createElement('input');
@@ -83,6 +124,14 @@ function resetElectrolyteFields(useDefaultDate = false) {
     addIngredientRow();
     document.getElementById('electrolyte-name-status').textContent = '';
     document.getElementById('create-electrolyte').textContent = 'Create Electrolyte Sample';
+    // Reset optional new fields
+    const phMethodEl = document.getElementById('electrolyte-ph-method');
+    if (phMethodEl) phMethodEl.value = 'measured';
+    const storageFields = ['electrolyte-storage-building', 'electrolyte-storage-room', 'electrolyte-storage-details'];
+    storageFields.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    });
     if (useDefaultDate) {
         document.getElementById('preparation-date').value = localDateString();
     }
@@ -101,9 +150,9 @@ function renderCreatedSummary(result, payload) {
         ['Preparation dataset', `${result.dataset_name} (${result.dataset_id})`],
         ['Preparation date', payload.preparation_date],
         ['Concentration', payload.concentration],
-        ['pH', payload.ph],
+        payload.ph != null ? ['pH', `${payload.ph}${payload.ph_method ? ' (' + payload.ph_method + ')' : ''}`] : null,
         ['Ingredients', ingredients],
-    ];
+    ].filter(Boolean);
 
     const summary = document.getElementById('created-electrolyte-summary');
     summary.innerHTML = '';
@@ -170,6 +219,7 @@ async function setElectrolyteProject() {
     document.getElementById('print-electrolyte').disabled = true;
     await setProject();
     await checkElectrolyteName();
+    await loadIngredientTypes();
 }
 
 async function createElectrolyte(event) {
@@ -179,11 +229,16 @@ async function createElectrolyte(event) {
 
     const name = document.getElementById('electrolyte-name').value.trim();
     const choice = duplicateChoice?.name === name ? duplicateChoice.payload : {};
+    const phRaw = document.getElementById('electrolyte-ph').value.trim();
     await submitElectrolyte({
-        name: document.getElementById('electrolyte-name').value.trim(),
+        name,
         preparation_date: document.getElementById('preparation-date').value,
         concentration: document.getElementById('electrolyte-concentration').value.trim(),
-        ph: document.getElementById('electrolyte-ph').value,
+        ph: phRaw || null,
+        ph_method: phRaw ? (document.getElementById('electrolyte-ph-method')?.value || 'measured') : null,
+        storage_building: document.getElementById('electrolyte-storage-building')?.value.trim() || null,
+        storage_room: document.getElementById('electrolyte-storage-room')?.value.trim() || null,
+        storage_details: document.getElementById('electrolyte-storage-details')?.value.trim() || null,
         ingredients: collectIngredients(),
         ...choice,
     });

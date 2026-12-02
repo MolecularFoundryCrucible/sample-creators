@@ -1,4 +1,5 @@
 import math
+import time as _time
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -10,6 +11,9 @@ from routes.shared import cruc_client
 
 electrolyte_bp = Blueprint("electrolyte", __name__)
 LA_TZ = ZoneInfo("America/Los_Angeles")
+
+_ingredient_types_cache: dict = {}  # project_id → (timestamp, sorted list)
+_INGREDIENT_CACHE_TTL = 300  # seconds
 
 
 @electrolyte_bp.route("/")
@@ -125,6 +129,44 @@ def existing_preparation():
     })
 
 
+@electrolyte_bp.route("/api/ingredient-types", methods=["GET"])
+def ingredient_types():
+    """Return a deduplicated list of ingredient types from recent electrolyte datasets in the selected project."""
+    user = session.get("user")
+    if not user:
+        return jsonify({"types": []})
+    project = user.get("selected_project")
+    if not project:
+        return jsonify({"types": []})
+
+    cached = _ingredient_types_cache.get(project)
+    if cached and (_time.time() - cached[0]) < _INGREDIENT_CACHE_TTL:
+        return jsonify({"types": cached[1]})
+
+    try:
+        datasets = cruc_client.datasets.list(
+            measurement="electrolyte preparation",
+            project_id=project,
+            limit=50,
+        )
+        types_seen = set()
+        for ds in datasets:
+            try:
+                full = cruc_client.datasets.get(ds["unique_id"], include_metadata=True)
+                meta = full.get("scientific_metadata") or {}
+                for ing in (meta.get("ingredients") or []):
+                    t = (ing.get("type") or "").strip()
+                    if t:
+                        types_seen.add(t)
+            except Exception:
+                pass
+        result = sorted(types_seen)
+        _ingredient_types_cache[project] = (_time.time(), result)
+        return jsonify({"types": result})
+    except Exception:
+        return jsonify({"types": []})
+
+
 @electrolyte_bp.route("/api/create", methods=["POST"])
 def create_electrolyte():
     user = session.get("user")
@@ -152,12 +194,15 @@ def create_electrolyte():
     except ValueError:
         return jsonify({"error": "A valid preparation date is required"}), 400
 
-    try:
-        ph = float(data.get("ph"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "Electrolyte pH must be a number"}), 400
-    if not math.isfinite(ph) or not 0 <= ph <= 14:
-        return jsonify({"error": "Electrolyte pH must be between 0 and 14"}), 400
+    ph = None
+    ph_raw = data.get("ph")
+    if ph_raw is not None and str(ph_raw).strip():
+        try:
+            ph = float(ph_raw)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Electrolyte pH must be a number"}), 400
+        if not math.isfinite(ph) or not 0 <= ph <= 14:
+            return jsonify({"error": "Electrolyte pH must be between 0 and 14"}), 400
 
     if not isinstance(raw_ingredients, list):
         return jsonify({"error": "Ingredients must be a list"}), 400
@@ -175,13 +220,27 @@ def create_electrolyte():
     if not ingredients:
         return jsonify({"error": "At least one ingredient is required"}), 400
 
+    ph_method = str(data.get("ph_method") or "").strip() or None
+    storage_building = str(data.get("storage_building") or "").strip() or None
+    storage_room = str(data.get("storage_room") or "").strip() or None
+    storage_details = str(data.get("storage_details") or "").strip() or None
+
     timestamp = datetime.combine(prepared_on, time.min, LA_TZ).isoformat()
     preparation_metadata = {
         "preparation_date": preparation_date,
         "ingredients": ingredients,
         "electrolyte_concentration": concentration,
-        "electrolyte_pH": ph,
     }
+    if ph is not None:
+        preparation_metadata["electrolyte_pH"] = ph
+        if ph_method:
+            preparation_metadata["electrolyte_pH_method"] = ph_method
+    if storage_building:
+        preparation_metadata["storage_building"] = storage_building
+    if storage_room:
+        preparation_metadata["storage_room"] = storage_room
+    if storage_details:
+        preparation_metadata["storage_details"] = storage_details
 
     try:
         existing_samples = _existing_samples(name, user["selected_project"])
