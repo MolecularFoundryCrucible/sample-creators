@@ -575,6 +575,7 @@ async function startPreviewAndUpload() {
             gc_timestamp: gcPacket.dataset_fields.timestamp || null,
             gc_sha256: gcSha,
             ec_sha256: ecSha,
+            ec_filename: mpt ? mpt.name : null,
             anode_sample_mfid: anodeMfid,
             cathode_sample_mfid: cathodeMfid,
             electrolyte_sample_mfid: electrolyteMfid,
@@ -1030,8 +1031,14 @@ async function executeConfirmAndUpload(opts) {
         const replaced = gcToSend.filter(f => stateOf(f).state === 'changed');
         const conToSend = gcToSend.filter(f => gcExt(f.name) === 'con');
         const otherToSend = gcToSend.filter(f => gcExt(f.name) !== 'con');
+        // prepare-preview found the EC file's state in a reused EC dataset: skip it when stored,
+        // replace it when its content changed; otherwise fall back to the stored file names.
+        const ecFile = prepareRes.ec?.file || null;
         const ecExisting = new Set(confirmRes.ec?.existing_filenames || []);
-        const mptToUpload = mpt && ecMfid && !ecExisting.has(mpt.name) ? [mpt] : [];
+        const mptStored = ecFile ? ecFile.state === 'stored' : (mpt && ecExisting.has(mpt.name));
+        const mptToUpload = mpt && ecMfid && !mptStored ? [mpt] : [];
+        const mptReplace = ecFile && ecFile.state === 'changed' && ecFile.file_mfid && ecFile.etag
+            ? { fileMfid: ecFile.file_mfid, etag: ecFile.etag } : undefined;
         const skipped = allGc.length - gcToSend.length;
         if (skipped) notes.push(`${skipped} GC file(s) were already stored unchanged and were skipped.`);
         if (replaced.length) notes.push(`${replaced.length} changed file(s) replaced: ${replaced.map(f => f.name).join(', ')}.`);
@@ -1074,6 +1081,7 @@ async function executeConfirmAndUpload(opts) {
             collect(await upload.uploadFiles({
                 datasetMfid: ecMfid,
                 files: mptToUpload,
+                replaceFor: () => mptReplace,
                 ingestion: () => ({ requested: true, ingestionClass: GC_INGESTORS.mpt }),
                 onProgress,
             }));

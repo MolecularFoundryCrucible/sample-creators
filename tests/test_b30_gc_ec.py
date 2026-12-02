@@ -62,7 +62,7 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         data = res.get_json()
         self.assertEqual(data["gc"], {"dsid": None, "reused_dataset": False})
-        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False})
+        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False, "file": None})
         self.assertEqual(data["resolved_materials"]["anode_material"]["sample_name"], "Anode")
         self.assertEqual(len(self.store["datasets"]), before)
 
@@ -104,7 +104,37 @@ class B30GcEcTests(unittest.TestCase):
         })
         data = res.get_json()
         self.assertEqual(data["gc"], {"dsid": gc_dsid, "reused_dataset": True})
-        self.assertEqual(data["ec"], {"dsid": ec_dsid, "reused_dataset": True})
+        self.assertEqual(data["ec"], {"dsid": ec_dsid, "reused_dataset": True, "file": None})
+
+    def interrupted_set(self, ec_files):
+        """A set whose earlier upload made the parent, GC and EC datasets; EC holds ec_files."""
+        first = self.confirm(self.materials()).get_json()
+        gc_dsid, ec_dsid = first["gc"]["dataset_mfid"], first["ec"]["dataset_mfid"]
+        self.store["datasets"][gc_dsid]["scientific_metadata"]["gc_set"] = {"first_run": "r_FID07"}
+        self.store["files"][ec_dsid] = ec_files
+        return gc_dsid, ec_dsid
+
+    def preview_with_ec(self, gc_dsid, ec_sha="e" * 64):
+        return self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_dsid": gc_dsid, "ec_sha256": ec_sha, "ec_filename": "run_CA.mpt",
+        }).get_json()["ec"]
+
+    def test_prepare_preview_reuses_an_empty_ec_child_left_by_an_interrupted_upload(self):
+        gc_dsid, ec_dsid = self.interrupted_set([])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {"dsid": ec_dsid, "reused_dataset": True, "file": {"state": "new"}})
+
+    def test_prepare_preview_reports_a_changed_mpt_in_the_ec_child(self):
+        gc_dsid, ec_dsid = self.interrupted_set([
+            {"mfid": "F" * 26, "filename": "run_CA.mpt", "sha256_hash": "d" * 64, "etag": "etag-1"},
+        ])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {
+            "dsid": ec_dsid, "reused_dataset": True,
+            "file": {"state": "changed", "file_mfid": "F" * 26, "etag": "etag-1"},
+        })
+
+    def test_prepare_preview_does_not_reuse_an_ec_child_holding_another_file(self):
+        gc_dsid, _ = self.interrupted_set([{"mfid": "F" * 26, "filename": "other.mpt", "sha256_hash": "d" * 64}])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {"dsid": None, "reused_dataset": False, "file": None})
 
     def test_prepare_preview_does_not_reuse_a_combined_dataset_for_both(self):
         dsid = self.dataset_with_file("Old combined upload", "a" * 64, "set_FID.LOG")
@@ -114,7 +144,7 @@ class B30GcEcTests(unittest.TestCase):
         })
         data = res.get_json()
         self.assertEqual(data["gc"], {"dsid": None, "reused_dataset": False})
-        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False})
+        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False, "file": None})
 
     def test_prepare_preview_reuse_is_scoped_to_the_selected_project(self):
         self.dataset_with_file("GC set", "a" * 64, "set_FID.LOG", project_id="proj-1")
