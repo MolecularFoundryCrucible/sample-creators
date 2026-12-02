@@ -169,6 +169,18 @@ class Xrd120Tests(unittest.TestCase):
         self.assertEqual(csv.status_code, 200)
         self.assertIn("1114-1.ras", csv.get_data(as_text=True))
 
+    def test_logbook_hides_ingestor_child_datasets(self):
+        from crucible.models import Dataset
+        parent = self.client.post("/b30-xrd120/api/create-datasets", json={
+            "items": [self._item("1114-1.ras", self.film)]}).get_json()["results"][0]["dataset_mfid"]
+        cruc_client.datasets.create(Dataset(
+            dataset_name="1114-1 2theta-cps", owner=ORCID, project_id="proj-1",
+            instrument_mfid=xrd.INSTRUMENT_MFID, data_format="txt", measurement="XRD"),
+            scientific_metadata={"source_file": "1114-1.ras", "parent_dataset_mfid": parent})
+        rows = self.client.get("/b30-xrd120/api/recent-datasets").get_json()["rows"]
+        self.assertEqual([r["File"] for r in rows], ["1114-1.ras"])
+        self.assertEqual(rows[0]["Sample"], "LMTO film 1114-1")
+
     def test_instrument_is_not_resolved_at_import(self):
         import importlib
         from unittest.mock import patch

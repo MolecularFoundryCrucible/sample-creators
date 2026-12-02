@@ -222,7 +222,8 @@ def create_datasets():
 
 def _dataset_to_row(details: dict) -> dict:
     sci = details.get("scientific_metadata") or {}
-    dt = parse_ts(details.get("timestamp"))
+    # parse_ts gives datetime.min for a missing timestamp; converting that to LA_TZ overflows.
+    dt = parse_ts(details.get("timestamp")) if details.get("timestamp") else None
     scans = sci.get("scans") if isinstance(sci.get("scans"), list) else []
     first = scans[0] if scans and isinstance(scans[0], dict) else {}
     rng = first.get("angle_range_deg")
@@ -238,6 +239,8 @@ def _dataset_to_row(details: dict) -> dict:
         "Comment": clean(sci.get("comment")),
         "_dataset_id": details.get("unique_id") or "",
         "_timestamp": details.get("timestamp") or "",
+        # Children made by RigakuSmartLab120Ingestor (the 2theta/cps .txt) share the instrument.
+        "_child": bool(sci.get("parent_dataset_mfid")) or details.get("data_format") == "txt",
     }
 
 
@@ -248,12 +251,13 @@ def _logbook_rows(project_id: str) -> list[dict]:
     # instrument_mfid() is resolved per request, never at import: with a slug override it
     # calls the API, which would fail before the client is signed in at startup.
     instrument = instrument_mfid(INSTRUMENT_MFID)
-    return incremental_refresh_rows(
+    rows = incremental_refresh_rows(
         cache_key=("b30_xrd120", project_id, instrument),
         fetch_summaries=lambda: cruc_client.datasets.list(
             project_id=project_id, instrument_mfid=instrument, limit=2000),
         build_row=_dataset_to_row,
     )
+    return [row for row in rows if not row.get("_child")]
 
 
 @b30_xrd120_bp.route("/api/recent-datasets", methods=["GET"])
