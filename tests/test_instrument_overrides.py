@@ -40,5 +40,18 @@ class InstrumentOverrideTests(unittest.TestCase):
                 shared.instrument_mfid(PROD)
 
 
+    def test_registering_uploader_routes_does_not_look_up_the_instrument(self):
+        # Tools register their routes while the app imports them, before the API is usable;
+        # a lookup there crashed the staging container on startup.
+        from flask import Blueprint
+        from routes.uploader_common import register_common_uploader_routes
+
+        shared._INSTRUMENT_MFID_OVERRIDES[PROD] = "b30_sri_gc1"
+        with patch.object(shared.cruc_client.instruments, "get",
+                          side_effect=AssertionError("looked up at registration")):
+            register_common_uploader_routes(Blueprint("override_check", __name__),
+                                            tool_config={"instrument_mfid": PROD, "key": "override_check"})
+
+
 if __name__ == "__main__":
     unittest.main()

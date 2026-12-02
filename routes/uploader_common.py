@@ -277,7 +277,9 @@ def lookup_sample_in_project(*, project_id: str, sample_unique_id: str = "", sam
 
 def register_common_uploader_routes(bp, *, tool_config: dict):
     """Register common API endpoints for migrated uploaders on bp."""
-    inst_mfid = instrument_mfid(tool_config["instrument_mfid"])
+    # Resolved per request, not here: a slug override is looked up through the API, which
+    # isn't available while the app is still importing its tools.
+    prod_instrument_mfid = tool_config["instrument_mfid"]
     log_prefix = tool_config.get("key", "uploader")
     logbook_cols = ["Date", "User", "Dataset Name", "Measurement", "Data Type", "Dataset ID", "Comment"]
 
@@ -304,6 +306,7 @@ def register_common_uploader_routes(bp, *, tool_config: dict):
         }
 
     def _get_logbook_rows(project_id):
+        inst_mfid = instrument_mfid(prod_instrument_mfid)
         return incremental_refresh_rows(
             cache_key=(log_prefix, project_id, inst_mfid),
             fetch_summaries=lambda: cruc_client.datasets.list(

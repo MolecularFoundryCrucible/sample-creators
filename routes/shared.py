@@ -150,7 +150,8 @@ cruc_client = _DeferredCrucibleClient(
 
 # config.py names instruments by their prod MFID. An environment whose instruments were
 # registered separately (staging) maps prod MFIDs to its own, e.g. '{"<prod>": "<staging>"}'.
-# A value may also be the instrument's slug (instrument_id); it is looked up once.
+# A value may also be the instrument's slug (instrument_id); it is looked up once, on first
+# use, so call instrument_mfid() while handling a request, never at import or registration.
 _INSTRUMENT_MFID_OVERRIDES = json.loads(os.environ.get("INSTRUMENT_MFID_OVERRIDES") or "{}")
 _RESOLVED_INSTRUMENT_SLUGS = {}
 _resolve_lock = threading.Lock()
