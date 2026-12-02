@@ -1,0 +1,437 @@
+// B30 XRD-120: upload a folder of Rigaku SmartLab .ras scans, one dataset per file, each
+// linked to the sample chosen in its row. The .ras header reader and SHA-256 come from
+// window.Xrd120 (frontend/src/xrd120), direct-to-storage uploads from window.CrucibleUpload.
+
+const XRD_API = (path) => `/b30-xrd120/api/${path}`;
+const XRD_UPLOAD_WORKERS = 2;
+
+// One entry per .ras file: { file, relativePath, summary, include, sample, status, statusKind,
+// datasetMfid, hubUrl, done }
+let xrdRows = [];
+let xrdBusy = false;
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await loadUserState();
+});
+
+registerLogoutReset(() => {
+    xrdRows = [];
+    const input = document.getElementById('xrd-folder');
+    if (input) input.value = '';
+    renderXrdTable();
+});
+
+function xrdIngestor() {
+    return document.getElementById('tab-entry')?.dataset.ingestor || 'RigakuSmartLab120Ingestor';
+}
+
+// ========== Folder selection ==========
+
+async function xrdFolderSelected(fileList) {
+    const statusEl = document.getElementById('xrd-folder-status');
+    if (!window.Xrd120) {
+        showAlert('error', 'The XRD-120 module did not load. Reload the page and try again.');
+        return;
+    }
+    const { ras, ignored } = window.Xrd120.listRasFiles(fileList || []);
+    xrdRows = ras.map(({ file, relativePath }) => ({
+        file, relativePath, summary: null, include: true, sample: null,
+        status: 'Reading…', statusKind: '', datasetMfid: '', hubUrl: '', done: false,
+    }));
+    statusEl.textContent = ras.length
+        ? `${ras.length} .ras file(s) found${ignored.length ? `, ${ignored.length} other file(s) ignored` : ''}.`
+        : `No .ras files in this folder${ignored.length ? ` (${ignored.length} other file(s) ignored)` : ''}.`;
+    renderXrdTable();
+
+    await Promise.all(xrdRows.map(async (row) => {
+        try {
+            row.summary = await window.Xrd120.readRasSummary(row.file);
+            if (row.summary) {
+                setRowStatus(row, '', '');
+            } else {
+                row.include = false;
+                setRowStatus(row, 'Not a readable .ras file', 'error');
+            }
+        } catch (e) {
+            row.include = false;
+            setRowStatus(row, `Could not read: ${e.message}`, 'error');
+        }
+    }));
+    renderXrdTable();
+}
+
+// ========== Table ==========
+
+function fmtRange(s) {
+    if (!s || s.startDeg === null || s.stopDeg === null) return '';
+    const step = s.stepDeg !== null ? ` (step ${s.stepDeg})` : '';
+    return `${s.startDeg} – ${s.stopDeg}${step}`;
+}
+
+function fmtStart(s) {
+    return s && s.scanStart ? s.scanStart.replace('T', ' ') : '';
+}
+
+function renderXrdTable() {
+    const wrap = document.getElementById('xrd-table-wrap');
+    const tbody = document.getElementById('xrd-table-body');
+    wrap.classList.toggle('hidden', !xrdRows.length);
+    tbody.innerHTML = '';
+    xrdRows.forEach((row, i) => tbody.appendChild(buildRow(row, i)));
+    updateUploadButton();
+}
+
+function buildRow(row, i) {
+    const tr = document.createElement('tr');
+    tr.dataset.index = i;
+    const s = row.summary;
+    const readable = !!s;
+    const locked = row.done || xrdBusy;
+
+    const hint = s && s.sampleName ? `In file: ${s.sampleName}` : 'Barcode or sample name';
+    tr.innerHTML = `
+        <td><input type="checkbox" class="xrd-include" ${row.include ? 'checked' : ''} ${readable && !locked ? '' : 'disabled'}></td>
+        <td title="${escapeHtml(row.relativePath)}">${escapeHtml(row.relativePath)}</td>
+        <td style="white-space:nowrap;">${escapeHtml(fmtStart(s))}</td>
+        <td>${escapeHtml(s ? s.scanAxis : '')}${s && s.scanCount > 1 ? ` <em>(${s.scanCount} scans)</em>` : ''}</td>
+        <td style="white-space:nowrap;">${escapeHtml(fmtRange(s))}</td>
+        <td>${escapeHtml(s ? s.optics : '')}</td>
+        <td class="xrd-sample-cell">
+            <div class="input-row" style="gap:4px;">
+                <input type="text" class="xrd-sample-query" placeholder="${escapeHtml(hint)}" ${locked ? 'disabled' : ''}>
+                <button type="button" class="btn btn-primary xrd-sample-lookup" ${locked ? 'disabled' : ''}>Lookup</button>
+                <button type="button" class="btn xrd-sample-apply" title="Use this sample for every row below that has none" ${row.sample && !locked ? '' : 'disabled'}>↓</button>
+            </div>
+            <select class="xrd-sample-choices hidden" style="margin-top:4px; width:100%;"></select>
+            <div class="xrd-sample-chosen info-text" style="margin-top:2px;"></div>
+        </td>
+        <td class="xrd-status"></td>`;
+
+    const include = tr.querySelector('.xrd-include');
+    include.addEventListener('change', () => {
+        row.include = include.checked;
+        updateUploadButton();
+    });
+
+    const query = tr.querySelector('.xrd-sample-query');
+    query.value = row.query || '';
+    query.addEventListener('input', () => { row.query = query.value; });
+    const lookup = () => xrdLookupSample(row, tr);
+    tr.querySelector('.xrd-sample-lookup').addEventListener('click', lookup);
+    query.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            lookup();
+        }
+    });
+    tr.querySelector('.xrd-sample-apply').addEventListener('click', () => xrdApplyBelow(i));
+
+    renderSampleChosen(row, tr);
+    renderRowStatus(row, tr);
+    return tr;
+}
+
+function rowElement(row) {
+    const i = xrdRows.indexOf(row);
+    return document.querySelector(`#xrd-table-body tr[data-index="${i}"]`);
+}
+
+function renderSampleChosen(row, tr) {
+    const el = tr.querySelector('.xrd-sample-chosen');
+    if (row.sample) {
+        el.textContent = `✓ ${row.sample.sample_name} (${row.sample.unique_id})`;
+        el.style.color = 'var(--color-success, green)';
+    } else {
+        el.textContent = 'No sample selected';
+        el.style.color = 'var(--color-warning, orange)';
+    }
+    const apply = tr.querySelector('.xrd-sample-apply');
+    if (apply) apply.disabled = !row.sample || row.done || xrdBusy;
+}
+
+function setRowStatus(row, text, kind) {
+    row.status = text;
+    row.statusKind = kind;
+    const tr = rowElement(row);
+    if (tr) renderRowStatus(row, tr);
+}
+
+function renderRowStatus(row, tr) {
+    const cell = tr.querySelector('.xrd-status');
+    cell.innerHTML = '';
+    const span = document.createElement('span');
+    span.textContent = row.status || '';
+    if (row.statusKind === 'error') span.style.color = 'var(--color-error, #c62828)';
+    if (row.statusKind === 'done') span.style.color = 'var(--color-success, green)';
+    cell.appendChild(span);
+    if (row.hubUrl && /^(https?:\/\/|\/)/i.test(row.hubUrl)) {
+        const a = document.createElement('a');
+        a.href = row.hubUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = ' Open ↗';
+        cell.appendChild(a);
+    }
+}
+
+function selectSample(row, sample) {
+    row.sample = sample;
+    const tr = rowElement(row);
+    if (!tr) return;
+    tr.querySelector('.xrd-sample-choices').classList.add('hidden');
+    renderSampleChosen(row, tr);
+    updateUploadButton();
+}
+
+async function xrdLookupSample(row, tr) {
+    const q = tr.querySelector('.xrd-sample-query').value.trim()
+        || (row.summary && row.summary.sampleName) || '';
+    if (!q) {
+        showAlert('error', 'Enter a barcode or a sample name');
+        return;
+    }
+    const choices = tr.querySelector('.xrd-sample-choices');
+    choices.classList.add('hidden');
+    try {
+        const res = await api(XRD_API('search-samples'), 'POST', { q });
+        const samples = res.samples || [];
+        if (!samples.length) {
+            showAlert('info', `No sample matching "${q}" in this project`);
+            return;
+        }
+        if (samples.length === 1) {
+            selectSample(row, samples[0]);
+            return;
+        }
+        choices.innerHTML = `<option value="">${samples.length} matches — choose one…</option>`
+            + samples.map((s, k) => `<option value="${k}">${escapeHtml(s.sample_name)} (${escapeHtml(s.unique_id)})${s.sample_type ? ' — ' + escapeHtml(s.sample_type) : ''}</option>`).join('');
+        choices.classList.remove('hidden');
+        choices.onchange = () => {
+            if (choices.value !== '') selectSample(row, samples[Number(choices.value)]);
+        };
+    } catch (e) {
+        showAlert('error', e.message);
+    }
+}
+
+function xrdApplyBelow(index) {
+    const sample = xrdRows[index].sample;
+    if (!sample) return;
+    let n = 0;
+    for (const row of xrdRows.slice(index + 1)) {
+        if (!row.sample && !row.done && row.summary) {
+            row.sample = sample;
+            n++;
+        }
+    }
+    renderXrdTable();
+    showAlert('success', `Applied ${sample.sample_name} to ${n} row(s)`);
+}
+
+function xrdToggleAll(checked) {
+    for (const row of xrdRows) {
+        if (row.summary && !row.done) row.include = checked;
+    }
+    renderXrdTable();
+}
+
+function pendingRows() {
+    return xrdRows.filter(r => r.include && r.summary && !r.done);
+}
+
+function updateUploadButton() {
+    const btn = document.getElementById('xrd-upload-btn');
+    const summary = document.getElementById('xrd-upload-summary');
+    const rows = pendingRows();
+    const missing = rows.filter(r => !r.sample).length;
+    btn.disabled = xrdBusy || !rows.length || missing > 0;
+    if (!xrdRows.length) summary.textContent = '';
+    else if (!rows.length) summary.textContent = 'No files selected for upload.';
+    else if (missing) summary.textContent = `${missing} of ${rows.length} selected file(s) still need a sample.`;
+    else summary.textContent = `${rows.length} file(s) ready to upload.`;
+}
+
+// ========== Upload ==========
+
+function xrdUpload() {
+    const rows = pendingRows();
+    if (!rows.length || rows.some(r => !r.sample)) {
+        updateUploadButton();
+        return;
+    }
+    const body = '<p>One dataset will be created per file, linked to the sample in its row:</p>'
+        + '<table class="preview-table"><thead><tr><th>File</th><th>Sample</th></tr></thead><tbody>'
+        + rows.map(r => `<tr><td>${escapeHtml(r.relativePath)}</td><td>${escapeHtml(r.sample.sample_name)}</td></tr>`).join('')
+        + '</tbody></table>';
+    showModal('Confirm Upload', body, () => doXrdUpload(rows), `Upload ${rows.length} file(s)`);
+}
+
+async function doXrdUpload(rows) {
+    if (!window.CrucibleUpload || !window.Xrd120) {
+        showAlert('error', 'The upload module did not load. Reload the page and try again.');
+        return;
+    }
+    xrdBusy = true;
+    renderXrdTable();
+    const releaseGuard = beginUploadTabGuard();
+    const progressEl = document.getElementById('upload-progress');
+    const progress = renderSingleUploadProgress(progressEl, { label: 'Checking files', detail: 'Computing checksums…' });
+    const totalBytes = rows.reduce((sum, r) => sum + r.file.size, 0) || 1;
+
+    try {
+        // 1. Checksums, so a re-upload of the same file reuses its dataset.
+        let hashed = 0;
+        for (const row of rows) {
+            setRowStatus(row, 'Checking…', '');
+            row.sha256 = await window.Xrd120.computeBlobSha256(row.file);
+            hashed += row.file.size;
+            progress.update({ label: 'Checking files', detail: row.relativePath, percent: (100 * hashed) / totalBytes });
+        }
+
+        // 2. Datasets: every sample is validated server-side before anything is created.
+        progress.update({ label: 'Creating datasets', detail: `${rows.length} dataset(s)`, percent: 0 });
+        let created;
+        try {
+            created = await api(XRD_API('create-datasets'), 'POST', {
+                comment: document.getElementById('xrd-comment').value.trim(),
+                items: rows.map((r, k) => ({
+                    row: k,
+                    filename: r.file.name,
+                    relative_path: r.relativePath,
+                    sha256: r.sha256,
+                    sample_unique_id: r.sample.unique_id,
+                    scan_start: r.summary.scanStart,
+                })),
+            });
+        } catch (e) {
+            for (const p of (e.data && e.data.rows) || []) {
+                if (rows[p.row]) setRowStatus(rows[p.row], p.error, 'error');
+            }
+            for (const row of rows) if (row.status === 'Checking…') setRowStatus(row, '', '');
+            throw e;
+        }
+
+        // 3. Files, straight to storage, with ingestion requested for each .ras.
+        const results = created.results || [];
+        const queue = [];
+        for (const res of results) {
+            const row = rows[res.row];
+            if (!row) continue;
+            if (!res.ok) {
+                setRowStatus(row, res.error || 'Dataset could not be created', 'error');
+                continue;
+            }
+            row.datasetMfid = res.dataset_mfid;
+            row.hubUrl = res.hub_url || hubDatasetUrl(res.dataset_mfid);
+            if (res.file_present) {
+                row.done = true;
+                setRowStatus(row, 'Already uploaded', 'done');
+            } else {
+                setRowStatus(row, res.reused ? 'Queued (existing dataset)' : 'Queued', '');
+                queue.push(row);
+            }
+        }
+
+        const uploadTotal = queue.reduce((sum, r) => sum + r.file.size, 0) || 1;
+        const sent = new Map();
+        const report = (row) => {
+            let done = 0;
+            for (const v of sent.values()) done += v;
+            progress.update({ label: `Uploading ${queue.length} file(s)`, detail: row.relativePath, percent: (100 * done) / uploadTotal });
+        };
+        let next = 0;
+        const worker = async () => {
+            while (next < queue.length) {
+                const row = queue[next++];
+                setRowStatus(row, 'Uploading…', '');
+                const [result] = await window.CrucibleUpload.uploadFiles({
+                    datasetMfid: row.datasetMfid,
+                    files: [row.file],
+                    ingestion: () => ({ requested: true, ingestionClass: xrdIngestor() }),
+                    onProgress: (_file, p) => {
+                        sent.set(row, Math.min(row.file.size, p.uploadedBytes || 0));
+                        report(row);
+                    },
+                });
+                if (!result.ok) {
+                    setRowStatus(row, `Upload failed: ${result.error}`, 'error');
+                } else if (result.ingestionError) {
+                    row.done = true;
+                    setRowStatus(row, `Uploaded; ingestion not requested: ${result.ingestionError}`, 'error');
+                } else {
+                    row.done = true;
+                    sent.set(row, row.file.size);
+                    setRowStatus(row, 'Uploaded', 'done');
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(XRD_UPLOAD_WORKERS, queue.length) }, worker));
+
+        const ok = rows.filter(r => r.done).length;
+        progress.update({ label: 'Upload finished', detail: `${ok} of ${rows.length} file(s)`, percent: 100, isDone: true });
+        showAlert(ok === rows.length ? 'success' : 'error', `${ok} of ${rows.length} file(s) uploaded`);
+    } catch (e) {
+        showAlert('error', `Upload failed: ${e.message}`);
+        if (progressEl) progressEl.innerHTML = '';
+    } finally {
+        releaseGuard();
+        xrdBusy = false;
+        renderXrdTable();
+    }
+}
+
+// ========== Logbook ==========
+
+const XRD_LOGBOOK_COLS = ['Date', 'User', 'Sample', 'File', 'Scan Axis', 'Range (°)', 'Optics', 'Operator', 'Comment'];
+
+function recentLimit() {
+    return encodeURIComponent(document.getElementById('recent-limit')?.value || '100');
+}
+
+function setRecentLoading(isLoading) {
+    document.getElementById('recent-loading')?.classList.toggle('hidden', !isLoading);
+    for (const id of ['recent-fetch-btn', 'recent-export-btn']) {
+        const btn = document.getElementById(id);
+        if (btn) btn.disabled = isLoading;
+    }
+}
+
+async function fetchRecentDatasets() {
+    setRecentLoading(true);
+    try {
+        const res = await api(`${XRD_API('recent-datasets')}?limit=${recentLimit()}`);
+        const rows = res.rows || [];
+        const tbody = document.getElementById('recent-table-body');
+        tbody.innerHTML = rows.length
+            ? rows.map((r, i) => `<tr style="background:${i % 2 === 0 ? '#ffffff' : '#f2f2f2'}">`
+                + XRD_LOGBOOK_COLS.map(c => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('') + '</tr>').join('')
+            : `<tr><td colspan="${XRD_LOGBOOK_COLS.length}">No datasets found.</td></tr>`;
+    } catch (e) {
+        showAlert('error', `Failed to load recent datasets: ${e.message}`);
+    } finally {
+        setRecentLoading(false);
+    }
+}
+
+async function exportRecentDatasets() {
+    try {
+        const base = (typeof BASE_URL !== 'undefined' ? BASE_URL : '');
+        const res = await fetch(`${base}${XRD_API('recent-datasets/b30_xrd120_recent_datasets.csv')}?limit=${recentLimit()}`);
+        if (!res.ok) {
+            let msg = 'Export failed';
+            try { msg = (await res.json()).error || msg; } catch {}
+            throw new Error(msg);
+        }
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'b30_xrd120_recent_datasets.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showAlert('success', 'CSV downloaded');
+    } catch (e) {
+        showAlert('error', e.message);
+    }
+}
