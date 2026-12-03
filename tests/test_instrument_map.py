@@ -1,7 +1,7 @@
 """Matching rules of instrument_map/build_instrument_map.py."""
 import unittest
 
-from instrument_map.build_instrument_map import build_rows
+from instrument_map.build_instrument_map import app_instrument_mfids, build_rows
 
 PROD = [
     {"unique_id": "0t" + "a" * 24, "instrument_id": "b30_sri_gc1", "instrument_name": "b30 - SRI GC #1 N10754", "status": "active"},
@@ -47,6 +47,11 @@ class InstrumentMapTests(unittest.TestCase):
         self.assertEqual(rows["b30_raman"]["flags"], "")
         self.assertEqual(rows["i_smoketest"]["match"], "staging only")
         self.assertEqual(rows["b67_xrdd"]["match"], "staging only")
+
+    def test_app_instruments_include_new_style_mfids(self):
+        used = app_instrument_mfids()
+        self.assertIn("0tqx1eq8b5t8h000y3zm23mwmw", used)  # B30 XPS, older 0t MFID
+        self.assertIn("06h38vfn59v4s5xnr67ay6hadg", used)  # B30 XRD-120, newer 06h MFID
 
 
 if __name__ == "__main__":

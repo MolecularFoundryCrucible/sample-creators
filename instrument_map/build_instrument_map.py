@@ -30,8 +30,8 @@ REPO = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO / "instrument_map" / "instrument_map.csv"
 SIMILARITY = 0.8
 # Only values given to an instrument_mfid key or INSTRUMENT_MFID constant; config.py also holds
-# sample MFIDs.
-MFID_RE = re.compile(r"""instrument_mfid["']?\s*[:=]\s*["'](0t[0-9a-z]{24})["']""", re.IGNORECASE)
+# sample MFIDs. Any 26-character MFID: newer production MFIDs start with 06h, not 0t.
+MFID_RE = re.compile(r"""instrument_mfid["']?\s*[:=]\s*["']([0-9a-z]{26})["']""", re.IGNORECASE)
 COLUMNS = [
     "prod_instrument_id", "prod_name", "prod_mfid", "prod_status", "used_by_app",
     "staging_instrument_id", "staging_name", "staging_mfid", "staging_status",
