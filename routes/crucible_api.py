@@ -4,7 +4,7 @@ Everything here goes through the client's private `_request`, so it is the one m
 revisit when nano-crucible adds wrappers or changes that method.
 """
 
-from routes.shared import cruc_client
+from routes.shared import PrintingDisabledError, cruc_client, printing_disabled
 
 # The API joins and CRC32C-verifies all parts inside the completion request.
 COMPLETE_TIMEOUT_S = 120
@@ -14,9 +14,24 @@ STATUS_PAGE_LIMIT = 1000
 def list_printers():
     """Printers crucible-api has seen a status heartbeat from, with live online state.
 
-    Discovery only: a printer that has never been powered on won't appear.
+    Discovery only: a printer that has never been powered on won't appear. Raises
+    PrintingDisabledError when the server has printing switched off.
     """
-    return cruc_client._request("get", "/print/printers").get("printers", [])
+    try:
+        return cruc_client._request("get", "/print/printers").get("printers", [])
+    except Exception as e:
+        if printing_disabled(e):
+            raise PrintingDisabledError() from e
+        raise
+
+
+def printers_response():
+    """Body of the pages' printer-list routes: the printers, or an explicit
+    printing_disabled flag (not an error) when the server has printing switched off."""
+    try:
+        return {"printers": list_printers()}
+    except PrintingDisabledError as e:
+        return {"printers": [], "printing_disabled": True, "message": str(e)}
 
 
 def add_scientific_metadata(resource_mfid, metadata):
