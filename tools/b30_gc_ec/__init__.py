@@ -8,6 +8,8 @@ cathode and electrolyte materials).
 from __future__ import annotations
 
 import logging
+import re
+import time
 
 from crucible.utils.identifiers import is_mfid
 from flask import Blueprint, jsonify, render_template, request
@@ -75,7 +77,33 @@ BLUEPRINT = b30_gc_ec_bp
 
 @b30_gc_ec_bp.route("/")
 def page():
-    return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG)
+    return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
+                           parallel_ingestion=api_merges_nested_metadata())
+
+
+# crucible-api merges nested scientific metadata from 4.3.0 on (PR #566). Before that, files of
+# one dataset ingested in parallel overwrite each other's entries, so the page ingests GC logs
+# and chromatograms one at a time. Checked once per process and cached; unknown counts as no.
+NESTED_MERGE_API_VERSION = (4, 3, 0)
+_API_VERSION_TTL_S = 600
+_api_version_cache: dict = {}
+
+
+def api_merges_nested_metadata() -> bool:
+    now = time.monotonic()
+    cached = _api_version_cache.get("value")
+    if cached is not None and now - _api_version_cache.get("at", 0) < _API_VERSION_TTL_S:
+        return cached
+    try:
+        health = cruc_client._request("get", "/health")
+        version = str(((health or {}).get("build") or {}).get("api_version") or "")
+        parts = tuple(int(x) for x in re.findall(r"\d+", version)[:3])
+        value = len(parts) == 3 and parts >= NESTED_MERGE_API_VERSION
+    except Exception as e:
+        logger.warning(f"Could not read the crucible-api version: {e}")
+        value = False
+    _api_version_cache.update(value=value, at=now)
+    return value
 
 
 register_common_uploader_routes(b30_gc_ec_bp, tool_config=TOOL_CONFIG)
