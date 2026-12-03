@@ -1,6 +1,7 @@
 """B30 GC-EC routes: one GC set dataset plus an optional EC dataset per upload."""
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("CRUCIBLE_API_KEY", "test-api-key")
 
@@ -513,6 +514,32 @@ class B30GcEcTests(unittest.TestCase):
         res = self.confirm(self.materials())
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         self.assertIn("Could not link", res.get_json()["calibration_warning"])
+
+    # parallel ingestion flag
+
+    def parallel_flag(self, health=None, error=None):
+        import tools.b30_gc_ec as gcec
+        gcec._api_version_cache.clear()
+        self.addCleanup(gcec._api_version_cache.clear)
+        side = error if error else (lambda *a, **k: health)
+        with patch.object(cruc_client, "_request", side_effect=side):
+            return gcec.api_merges_nested_metadata()
+
+    def test_parallel_ingestion_needs_an_api_that_merges_nested_metadata(self):
+        self.assertTrue(self.parallel_flag({"build": {"api_version": "4.3.0"}}))
+        self.assertTrue(self.parallel_flag({"build": {"api_version": "4.10.2"}}))
+        self.assertFalse(self.parallel_flag({"build": {"api_version": "4.2.0"}}))
+        self.assertFalse(self.parallel_flag({"build": {}}))
+        self.assertFalse(self.parallel_flag(error=RuntimeError("unreachable")))
+
+    def test_page_tells_the_script_whether_to_ingest_in_parallel(self):
+        import tools.b30_gc_ec as gcec
+        for version, expected in (("4.3.0", "true"), ("4.2.0", "false")):
+            gcec._api_version_cache.clear()
+            with patch.object(cruc_client, "_request", return_value={"build": {"api_version": version}}):
+                html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+            self.assertIn(f"const GC_PARALLEL_INGESTION = {expected};", html)
+        gcec._api_version_cache.clear()
 
     # ingestion-status
 

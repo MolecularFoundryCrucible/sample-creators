@@ -409,10 +409,13 @@ function renderGcPlan() {
             html += '</ol>';
         }
         const outstanding = gcOutstandingIngestion(set);
-        if (outstanding) {
-            html += `<div class="alert alert-warning" style="margin-top:8px; font-size:12px;">${outstanding} stored file(s) of this set are not ingested yet
-                (an earlier run was interrupted or is still running).
+        if (outstanding.toRequest) {
+            html += `<div class="alert alert-warning" style="margin-top:8px; font-size:12px;">${outstanding.toRequest} stored file(s) of this set have not been requested for ingestion
+                (an earlier run was interrupted).
                 <button class="btn btn-secondary" type="button" style="padding:0 8px; font-size:11px; margin-left:6px;" onclick="gcResumeIngestion()">Resume ingestion</button></div>`;
+        }
+        if (outstanding.running) {
+            html += `<div class="info-text" style="margin-top:6px; font-size:12px;">${outstanding.running} file(s) are still being ingested on the server. Use "Re-check against Crucible" to refresh.</div>`;
         }
         if (gcStatusState === 'done') {
             html += '<div style="margin-top:6px;"><button class="btn btn-secondary" type="button" style="padding:0 8px; font-size:11px;" onclick="gcRecheckStatus()">Re-check against Crucible</button></div>';
@@ -791,15 +794,17 @@ function finalizePacket(part, prepareRes) {
 
 // ========== Ingestion queue ==========
 //
-// crucible-api merges scientific metadata only at the top level, so files of one dataset
-// ingested at the same time can overwrite each other's entries. The control file goes first
-// (the log and chromatogram ingestors read it from the dataset); the rest follow
-// GC_INGESTION_CONCURRENCY at a time, each waited on until its request is finished. Raise
-// the concurrency once crucible-api merges nested metadata.
+// The log ingestor reads the parsed control file from the dataset, so the control file is
+// requested first and waited on. Then, when crucible-api merges nested metadata (4.3.0+, the
+// server sets GC_PARALLEL_INGESTION), every log and chromatogram is requested in one burst and
+// the page is done: the jobs run server-side and the tab can be closed. Requests go out
+// GC_REQUEST_POOL at a time so a long run doesn't flood the API. On older APIs parallel
+// ingestions of one dataset overwrite each other's entries, so they run one at a time, each
+// waited on, and the tab must stay open.
 //
 // What still needs ingesting is worked out from Crucible's ingestion requests (via
 // /api/set-status), so an interrupted run (timeout, closed tab) resumes where it stopped.
-const GC_INGESTION_CONCURRENCY = 1;
+const GC_REQUEST_POOL = 6;
 const INGESTION_POLL_INTERVAL_MS = 2500;
 const INGESTION_WAIT_TIMEOUT_MS = 3 * 60 * 1000;
 const INGESTION_PENDING = new Set(['requested', 'started']);
@@ -875,12 +880,13 @@ function planIngestion(set, fileStates) {
     return plan;
 }
 
-// Runs the queue; after a timeout it stops requesting further files so no two ingestions of
-// the dataset overlap. Returns what happened.
+// Waits on the control file, then requests the rest without waiting. If the control file is
+// still running at the timeout nothing more is requested ("Resume ingestion" continues).
 async function runIngestionQueue(datasetMfid, items, onProgress) {
-    const outcome = { complete: [], failed: [], notRequested: [], timedOut: null };
-    const runOne = async (item) => {
-        onProgress?.(item);
+    const outcome = { complete: [], failed: [], queued: [], notRequested: [], timedOut: null };
+    for (const item of items.filter(i => i.first)) {
+        if (outcome.timedOut) { outcome.notRequested.push(item.name); continue; }
+        onProgress?.({ phase: 'control', item });
         try {
             const result = item.waitForRequestId != null
                 ? await waitForRequest(datasetMfid, item.fileMfid, r => r.request_id === item.waitForRequestId)
@@ -891,27 +897,56 @@ async function runIngestionQueue(datasetMfid, items, onProgress) {
         } catch (e) {
             outcome.failed.push(`${item.name}: ${e.message}`);
         }
-    };
-    const first = items.filter(i => i.first);
-    const rest = items.filter(i => !i.first);
-    for (const item of first) {
-        if (outcome.timedOut) { outcome.notRequested.push(item.name); continue; }
-        await runOne(item);
     }
-    let next = 0;
-    const worker = async () => {
-        while (next < rest.length) {
-            const item = rest[next++];
+    const rest = items.filter(i => !i.first);
+    if (outcome.timedOut) {
+        outcome.notRequested.push(...rest.map(i => i.name));
+        return outcome;
+    }
+    const parallel = typeof GC_PARALLEL_INGESTION !== 'undefined' && GC_PARALLEL_INGESTION === true;
+    if (!parallel) {
+        for (const item of rest) {
             if (outcome.timedOut) { outcome.notRequested.push(item.name); continue; }
-            await runOne(item);
+            onProgress?.({ phase: 'sequential', item, index: rest.indexOf(item), total: rest.length });
+            try {
+                const result = item.waitForRequestId != null
+                    ? await waitForRequest(datasetMfid, item.fileMfid, r => r.request_id === item.waitForRequestId)
+                    : await ingestAndWait(datasetMfid, item.fileMfid, item.ingestionClass);
+                if (result.timedOut) outcome.timedOut = item.name;
+                else if (result.status === 'complete') outcome.complete.push(item.name);
+                else outcome.failed.push(`${item.name}: ${result.status}`);
+            } catch (e) {
+                outcome.failed.push(`${item.name}: ${e.message}`);
+            }
+        }
+        return outcome;
+    }
+    // Already running server-side: nothing to request again.
+    outcome.queued.push(...rest.filter(i => i.waitForRequestId != null).map(i => i.name));
+    const toRequest = rest.filter(i => i.waitForRequestId == null);
+    let next = 0;
+    let sent = 0;
+    const worker = async () => {
+        while (next < toRequest.length) {
+            const item = toRequest[next++];
+            try {
+                await window.CrucibleUpload.requestIngestion({
+                    datasetMfid, fileMfid: item.fileMfid, ingestionClass: item.ingestionClass,
+                });
+                outcome.queued.push(item.name);
+            } catch (e) {
+                outcome.failed.push(`${item.name} (request): ${e.message}`);
+            }
+            sent += 1;
+            onProgress?.({ phase: 'burst', sent, total: toRequest.length });
         }
     };
-    await Promise.all(Array.from({ length: Math.min(GC_INGESTION_CONCURRENCY, rest.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(GC_REQUEST_POOL, toRequest.length) }, worker));
     return outcome;
 }
 
-// Brings the set's GC dataset up to date: reads the current state from Crucible, then waits
-// on running requests and requests the rest in order. Used after an upload and by "Resume".
+// Brings the set's GC dataset up to date: reads the current state from Crucible, waits on the
+// control file, then queues the rest. Used after an upload and by "Resume ingestion".
 async function runSetIngestion(set, gcMfid, progressCtrl) {
     const statusRes = await api('/b30-gc-ec/api/set-status', 'POST', { sets: [await setStatusPayload(set, gcMfid)] });
     const entry = statusRes.sets?.[0];
@@ -920,26 +955,44 @@ async function runSetIngestion(set, gcMfid, progressCtrl) {
     const notes = [];
     if (plan.ended.length) notes.push(`Earlier ingestion did not complete for: ${plan.ended.join('; ')}.`);
     if (!plan.items.length) return { notes, outcome: null, plan };
-    let started = 0;
-    const outcome = await runIngestionQueue(gcMfid, plan.items, (item) => {
-        progressCtrl?.update({
-            label: `Ingesting ${started + 1} of ${plan.items.length}`,
-            detail: `${item.name} — keep this tab open until ingestion finishes`,
-            percent: Math.floor((100 * started) / plan.items.length),
-        });
-        started += 1;
+    const outcome = await runIngestionQueue(gcMfid, plan.items, (event) => {
+        if (event.phase === 'control') {
+            progressCtrl?.update({
+                label: 'Ingesting the control file',
+                detail: `${event.item.name}: the logs need it first. Keep this tab open for a moment.`,
+                percent: 0,
+            });
+        } else if (event.phase === 'sequential') {
+            progressCtrl?.update({
+                label: `Ingesting ${event.index + 1} of ${event.total}`,
+                detail: `${event.item.name}: keep this tab open until ingestion finishes`,
+                percent: Math.floor((100 * event.index) / event.total),
+            });
+        } else {
+            progressCtrl?.update({
+                label: `Queuing ingestion ${event.sent} of ${event.total}`,
+                detail: 'Requests are queued on the server.',
+                percent: Math.floor((100 * event.sent) / event.total),
+            });
+        }
     });
     if (outcome.failed.length) notes.push(`Ingestion did not complete for: ${outcome.failed.join('; ')}.`);
     if (outcome.timedOut) {
         notes.push(`Ingestion of ${outcome.timedOut} was still running after ${INGESTION_WAIT_TIMEOUT_MS / 60000} minutes, so ${outcome.notRequested.length} file(s) were not requested yet. Press "Resume ingestion" later to continue.`);
+    } else if (outcome.queued.length) {
+        notes.push(`${outcome.queued.length} log/chromatogram ingestion(s) are queued on the server; you can close this tab. Their results appear on the GC dataset as they finish.`);
     }
     return { notes, outcome, plan };
 }
 
+// Stored files of the set that still need an ingestion request, and ones whose request is
+// still running on the server.
 function gcOutstandingIngestion(set) {
     const entry = gcSetStatus.get(set.datasetName);
-    if (!entry?.gc_dsid) return 0;
-    return planIngestion(set, entry.files || {}).items.length;
+    if (!entry?.gc_dsid) return { toRequest: 0, running: 0 };
+    const items = planIngestion(set, entry.files || {}).items;
+    const running = items.filter(i => i.waitForRequestId != null).length;
+    return { toRequest: items.length - running, running };
 }
 
 async function gcResumeIngestion() {

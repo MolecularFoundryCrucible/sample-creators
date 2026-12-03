@@ -213,6 +213,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script>const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};</script>
 {{ vite_entry('upload') }}
 {{ vite_entry('instrument') }}
 <script src="{{ url_for('static', filename='js/uploader_common.js') }}"></script>
