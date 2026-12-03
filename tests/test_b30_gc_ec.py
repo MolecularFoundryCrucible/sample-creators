@@ -223,6 +223,24 @@ class B30GcEcTests(unittest.TestCase):
             linked = {s for s, d in self.store["sample_datasets"] if d == dsid}
             self.assertEqual(linked, expected)
 
+    def test_parent_copies_the_sample_roles_not_the_ec_lab_header_fields(self):
+        materials = self.materials()
+        roles = {"anode": materials["anode_sample_mfid"], "electrolyte": materials["electrolyte_sample_mfid"]}
+        body = {
+            "gc": {"dataset_fields": {"dataset_name": "TEST_roles"},
+                   "scientific_metadata": {"sample_roles": roles, "gc_set": {"first_run": "r1"}}},
+            "ec": {"dataset_fields": {"dataset_name": "TEST_roles_EC"},
+                   "scientific_metadata": {"sample_roles": roles, "anode_material": "Ir/Ta foil"}},
+            **materials,
+        }
+        data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(parent["sample_roles"], roles)
+        self.assertNotIn("anode_material", parent)
+        ec = self.store["datasets"][data["ec"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(ec["anode_material"], "Ir/Ta foil")
+        self.assertEqual(ec["sample_roles"], roles)
+
     def test_confirm_without_mpt_creates_parent_and_gc_only(self):
         before = len(self.store["datasets"])
         res = self.confirm(self.materials(), with_ec=False)

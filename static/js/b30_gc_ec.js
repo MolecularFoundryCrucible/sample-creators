@@ -477,17 +477,24 @@ function readMaterialInputs() {
     };
 }
 
-// Records the material samples that were given; absent ones leave no metadata key.
-function setMaterialMetadata(packet, prepareRes) {
+// Crucible sample links carry no role, and two electrodes share a sample_type, so the role of
+// each linked sample in this experiment is recorded as sample_roles (role -> sample MFID).
+// anode_material, cathode_material and electrolyte stay the EC-Lab header text from the .mpt.
+const SAMPLE_ROLE_SOURCES = [['anode_material', 'anode'], ['cathode_material', 'cathode'], ['electrolyte', 'electrolyte']];
+
+function setSampleRoles(packet, prepareRes) {
     const resolved = prepareRes.resolved_materials || {};
-    for (const key of ['anode_material', 'cathode_material', 'electrolyte']) {
-        if (resolved[key]) packet.scientific_metadata[key] = resolved[key];
-        else delete packet.scientific_metadata[key];
+    const roles = {};
+    for (const [key, role] of SAMPLE_ROLE_SOURCES) {
+        if (resolved[key]?.sample_mfid) roles[role] = resolved[key].sample_mfid;
     }
+    if (currentPrimarySample?.unique_id) roles.primary = currentPrimarySample.unique_id;
+    if (Object.keys(roles).length) packet.scientific_metadata.sample_roles = roles;
+    else delete packet.scientific_metadata.sample_roles;
 }
 
 function applyUserInputs(packet, prepareRes, comments, keywords) {
-    setMaterialMetadata(packet, prepareRes);
+    setSampleRoles(packet, prepareRes);
     if (comments) packet.scientific_metadata.comments = comments;
     if (keywords.length) {
         packet.keywords = Array.from(new Set([...(packet.keywords || []), ...keywords]));
@@ -600,8 +607,9 @@ async function startPreviewAndUpload() {
     }
 }
 
+// Set from the linked samples, not edited in the preview.
 function isMaterialKey(key) {
-    return key.startsWith('anode_material') || key.startsWith('cathode_material') || key.startsWith('electrolyte');
+    return key.startsWith('sample_roles');
 }
 
 function renderPacketSection(prefix, title, part) {
@@ -783,7 +791,7 @@ function finalizePacket(part, prepareRes) {
         reviewed_by: currentUserState.orcid || currentUserState.username || 'unknown',
         files: per_file,
     };
-    setMaterialMetadata(packet, prepareRes);
+    setSampleRoles(packet, prepareRes);
     return {
         dsid: part.prep?.dsid || null,
         dataset_fields: packet.dataset_fields,
