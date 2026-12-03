@@ -29,13 +29,16 @@ npm --prefix frontend run typecheck
 
 ## Making changes
 
+Read [AGENTS.md](AGENTS.md) first: it covers how new tools should follow the existing ones, the Crucible rules (browser-direct uploads, project checks, instrument MFIDs), testing, and staging.
+
 | What to change | Where |
 |---|---|
-| Division / tool registry & instrument configs | `config.py`, `tool_registry.py` |
+| A tool's routes and backend logic | `tools/<name>/__init__.py` (one plugin per tool, discovered by `tools/registry.py`) |
+| Division navigation & instrument configs | `config.py`, `tool_registry.py` |
 | Form fields / page layout | `templates/<page>.html` |
 | Classic page client-side logic | `static/js/<page>.js` |
 | TypeScript / React Vite bundles (`static/dist`) | `frontend/src/` (`npm --prefix frontend run build`) |
-| Backend logic, Crucible / ALS API calls | `routes/<page>.py` |
+| Shared backend modules, Crucible / ALS API calls | `routes/` (`shared.py`, `uploader_common.py`, `instrument_page.py`, ...) |
 | Styles | `static/css/style.css`, `frontend/src/manual-synthesis/styles/` |
 
 Shared utilities live in `routes/shared.py` and `static/js/shared.js`:
