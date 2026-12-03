@@ -274,7 +274,7 @@ def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
 PARENT_MEASUREMENT = "GC-EC Experiment"
 PARENT_DATA_TYPE = "GC-EC Set"
 # Upload-level metadata copied from the GC child onto the parent.
-PARENT_METADATA_KEYS = ("anode_material", "cathode_material", "electrolyte", "comments", "gc_set")
+PARENT_METADATA_KEYS = ("sample_roles", "comments", "gc_set")
 
 
 def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_part_of") -> None:
