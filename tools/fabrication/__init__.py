@@ -514,7 +514,7 @@ def record_step():
 
 @fabrication_bp.route("/api/printers", methods=["GET"])
 def list_printers():
-    return jsonify({"printers": crucible_api.list_printers()})
+    return jsonify(crucible_api.printers_response())
 
 
 @fabrication_bp.route("/api/print", methods=["POST"])

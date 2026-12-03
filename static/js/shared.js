@@ -30,6 +30,13 @@ async function populatePrinterSelect(selectId) {
     select.innerHTML = '<option value="">Loading printers…</option>';
     try {
         const data = await api('/print/api/printers');
+        select.disabled = false;
+        if (data.printing_disabled) {
+            select.innerHTML = '<option value="">Printing unavailable on this server</option>';
+            select.disabled = true;
+            select.title = data.message || '';
+            return;
+        }
         const printers = [...data.printers].sort((a, b) => a.printer_id.localeCompare(b.printer_id));
 
         if (!printers.length) {

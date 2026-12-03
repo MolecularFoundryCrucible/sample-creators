@@ -137,3 +137,37 @@ class PrintSearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrintingDisabledTests(unittest.TestCase):
+    """crucible-api answers 501 feature_disabled when printing is off (as on staging)."""
+
+    DISABLED = RuntimeError("501 Not Implemented: {'code': 'feature_disabled', 'feature': 'printing', "
+                            "'message': 'printing is not enabled on this server'}")
+
+    def setUp(self):
+        app = create_app()
+        app.config.update(TESTING=True, SECRET_KEY="test-secret")
+        self.client = app.test_client()
+
+    def test_printer_lists_report_printing_disabled_instead_of_an_error(self):
+        with patch("routes.shared.cruc_client._request", side_effect=self.DISABLED):
+            for path in ("/print/api/printers", "/fabrication/api/printers"):
+                with self.subTest(path=path):
+                    res = self.client.get(path)
+                    self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+                    body = res.get_json()
+                    self.assertEqual(body["printers"], [])
+                    self.assertTrue(body["printing_disabled"])
+                    self.assertIn("not enabled", body["message"])
+
+    def test_other_printer_list_errors_still_fail(self):
+        with patch("routes.shared.cruc_client._request", side_effect=RuntimeError("502 Bad Gateway")):
+            self.assertEqual(self.client.get("/print/api/printers").status_code, 500)
+
+    def test_printing_raises_a_clear_error(self):
+        from routes.shared import PrintingDisabledError
+        with patch("routes.shared.cruc_client.print.barcode", side_effect=self.DISABLED):
+            with self.assertRaises(PrintingDisabledError) as ctx:
+                publish_barcode("b30-113", "mfid123", "Sample 1")
+        self.assertEqual(str(ctx.exception), "Label printing is not enabled on this Crucible server.")
