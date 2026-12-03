@@ -1,0 +1,586 @@
+"""B30 GC-EC routes: one GC set dataset plus an optional EC dataset per upload."""
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("CRUCIBLE_API_KEY", "test-api-key")
+
+from app import create_app
+from crucible import Dataset, Sample
+from routes.shared import cruc_client
+from tests import fake_crucible
+
+INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
+
+
+class B30GcEcTests(unittest.TestCase):
+    def setUp(self):
+        self.store, restore = fake_crucible.install(cruc_client)
+        self.addCleanup(restore)
+        app = create_app()
+        app.config.update(TESTING=True, SECRET_KEY="test-secret")
+        self.client = app.test_client()
+        self.orcid = "0000-0001-2345-6789"
+        self.store["users"][self.orcid] = {"unique_id": self.orcid, "orcid": self.orcid}
+        self.store["user_projects"][self.orcid] = [{"project_id": "proj-1"}, {"project_id": "proj-2"}]
+        self.select_project("proj-1")
+
+    def select_project(self, project_id):
+        with self.client.session_transaction() as sess:
+            sess["user"] = {
+                "orcid": self.orcid,
+                "user_name": "Test User (@tester)",
+                "projects": ["proj-1", "proj-2"],
+                "selected_project": project_id,
+            }
+
+    def sample(self, name, project_id="proj-1"):
+        return cruc_client.samples.create(Sample(
+            sample_name=name, sample_type="electrode", project_id=project_id, owner=self.orcid,
+        ))["unique_id"]
+
+    def materials(self, project_id="proj-1"):
+        return {
+            "anode_sample_mfid": self.sample("Anode", project_id),
+            "cathode_sample_mfid": self.sample("Cathode", project_id),
+            "electrolyte_sample_mfid": self.sample("Electrolyte", project_id),
+        }
+
+    def dataset_with_file(self, name, sha256, filename, project_id="proj-1"):
+        dsid = cruc_client.datasets.create(Dataset(
+            dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=INSTRUMENT_MFID,
+        ))["dataset_mfid"]
+        self.store["files"][dsid] = [{"mfid": "F" + sha256[:25], "filename": filename, "sha256_hash": sha256}]
+        return dsid
+
+    # prepare-preview
+
+    def test_prepare_preview_is_read_only_and_resolves_materials(self):
+        before = len(self.store["datasets"])
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "1" * 64, "ec_sha256": "2" * 64, **self.materials(),
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertEqual(data["gc"], {"dsid": None, "reused_dataset": False})
+        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False, "file": None})
+        self.assertEqual(data["resolved_materials"]["anode_material"]["sample_name"], "Anode")
+        self.assertEqual(len(self.store["datasets"]), before)
+
+    def test_prepare_preview_without_mpt_has_no_ec(self):
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_sha256": "1" * 64, **self.materials()})
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(res.get_json()["ec"])
+
+    def test_prepare_preview_materials_are_optional(self):
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_sha256": "1" * 64})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["resolved_materials"], {})
+
+        materials = self.materials()
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "1" * 64, **materials, "cathode_sample_mfid": "",
+        })
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(set(res.get_json()["resolved_materials"]), {"anode_material", "electrolyte"})
+
+    def test_prepare_preview_requires_gc_hash_and_checks_given_materials(self):
+        materials = self.materials()
+
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json=materials)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("gc_sha256", res.get_json()["error"])
+
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "1" * 64, **self.materials("proj-2"),
+        })
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("No Anode Material sample found", res.get_json()["error"])
+
+    def test_prepare_preview_reuses_gc_and_ec_datasets_separately(self):
+        gc_dsid = self.dataset_with_file("GC set", "a" * 64, "set_FID.LOG")
+        ec_dsid = self.dataset_with_file("EC run", "b" * 64, "EC.mpt")
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "a" * 64, "ec_sha256": "b" * 64, **self.materials(),
+        })
+        data = res.get_json()
+        self.assertEqual(data["gc"], {"dsid": gc_dsid, "reused_dataset": True})
+        self.assertEqual(data["ec"], {"dsid": ec_dsid, "reused_dataset": True, "file": None})
+
+    def interrupted_set(self, ec_files):
+        """A set whose earlier upload made the parent, GC and EC datasets; EC holds ec_files."""
+        first = self.confirm(self.materials()).get_json()
+        gc_dsid, ec_dsid = first["gc"]["dataset_mfid"], first["ec"]["dataset_mfid"]
+        self.store["datasets"][gc_dsid]["scientific_metadata"]["gc_set"] = {"first_run": "r_FID07"}
+        self.store["files"][ec_dsid] = ec_files
+        return gc_dsid, ec_dsid
+
+    def preview_with_ec(self, gc_dsid, ec_sha="e" * 64):
+        return self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_dsid": gc_dsid, "ec_sha256": ec_sha, "ec_filename": "run_CA.mpt",
+        }).get_json()["ec"]
+
+    def test_prepare_preview_reuses_an_empty_ec_child_left_by_an_interrupted_upload(self):
+        gc_dsid, ec_dsid = self.interrupted_set([])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {"dsid": ec_dsid, "reused_dataset": True, "file": {"state": "new"}})
+
+    def test_prepare_preview_reports_a_changed_mpt_in_the_ec_child(self):
+        gc_dsid, ec_dsid = self.interrupted_set([
+            {"mfid": "F" * 26, "filename": "run_CA.mpt", "sha256_hash": "d" * 64, "etag": "etag-1"},
+        ])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {
+            "dsid": ec_dsid, "reused_dataset": True,
+            "file": {"state": "changed", "file_mfid": "F" * 26, "etag": "etag-1"},
+        })
+
+    def test_prepare_preview_does_not_reuse_an_ec_child_holding_another_file(self):
+        gc_dsid, _ = self.interrupted_set([{"mfid": "F" * 26, "filename": "other.mpt", "sha256_hash": "d" * 64}])
+        self.assertEqual(self.preview_with_ec(gc_dsid), {"dsid": None, "reused_dataset": False, "file": None})
+
+    def test_prepare_preview_does_not_reuse_a_combined_dataset_for_both(self):
+        dsid = self.dataset_with_file("Old combined upload", "a" * 64, "set_FID.LOG")
+        self.store["files"][dsid].append({"mfid": "F" + "b" * 25, "filename": "EC.mpt", "sha256_hash": "b" * 64})
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "a" * 64, "ec_sha256": "b" * 64, **self.materials(),
+        })
+        data = res.get_json()
+        self.assertEqual(data["gc"], {"dsid": None, "reused_dataset": False})
+        self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False, "file": None})
+
+    def test_prepare_preview_reuse_is_scoped_to_the_selected_project(self):
+        self.dataset_with_file("GC set", "a" * 64, "set_FID.LOG", project_id="proj-1")
+        self.select_project("proj-2")
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "a" * 64, **self.materials("proj-2"),
+        })
+        self.assertEqual(res.get_json()["gc"], {"dsid": None, "reused_dataset": False})
+
+    # confirm-upload
+
+    def confirm(self, materials, primary=None, with_ec=True, gc_dsid=None, ec_dsid=None):
+        body = {
+            "gc": {
+                "dsid": gc_dsid,
+                "dataset_fields": {
+                    "dataset_name": "20260924_01_testing",
+                    "measurement": "Gas Chromatography",
+                    "data_type": "GC Peak Table",
+                    "timestamp": "2026-01-27T17:37:03",
+                },
+                "scientific_metadata": {"technique": "gas chromatography", "gc_set": {"runs": 2}},
+                "keywords": ["FID", "TCD"],
+            },
+            "sample_unique_id": primary,
+            **materials,
+        }
+        if with_ec:
+            body["ec"] = {
+                "dsid": ec_dsid,
+                "dataset_fields": {"dataset_name": "EC", "measurement": "Chronoamperometry"},
+                "scientific_metadata": {"technique": "electrochemistry"},
+                "keywords": ["CO2RR"],
+            }
+        return self.client.post("/b30-gc-ec/api/confirm-upload", json=body)
+
+    def links_of(self, parent):
+        return {child: self.store["dataset_link_types"][(p, child)] for p, child in self.store["dataset_links"] if p == parent}
+
+    def test_confirm_creates_parent_with_gc_and_ec_children_and_links_samples(self):
+        materials = self.materials()
+        primary = self.sample("Device")
+        res = self.confirm(materials, primary)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        parent = data["parent"]["dataset_mfid"]
+        gc_dsid = data["gc"]["dataset_mfid"]
+        ec_dsid = data["ec"]["dataset_mfid"]
+        self.assertEqual(len({parent, gc_dsid, ec_dsid}), 3)
+        self.assertFalse(data["gc"]["reused"])
+        self.assertIn(gc_dsid, data["gc"]["hub_url"])
+        self.assertIn(parent, data["parent"]["hub_url"])
+
+        gc = self.store["datasets"][gc_dsid]
+        self.assertEqual(gc["dataset_name"], "20260924_01_testing")
+        self.assertEqual(gc["measurement"], "Gas Chromatography")
+        self.assertEqual(gc["data_type"], "GC Peak Table")
+        self.assertEqual(gc["instrument_mfid"], INSTRUMENT_MFID)
+        self.assertEqual(gc["scientific_metadata"]["gc_set"], {"runs": 2})
+        self.assertEqual(self.store["datasets"][ec_dsid]["measurement"], "Chronoamperometry")
+
+        rec = self.store["datasets"][parent]
+        self.assertEqual(rec["dataset_name"], "20260924_01_testing")
+        self.assertEqual(rec["measurement"], "GC-EC Experiment")
+        self.assertEqual(rec["data_type"], "GC-EC Set")
+        self.assertEqual(rec["instrument_mfid"], INSTRUMENT_MFID)
+        self.assertEqual(rec["scientific_metadata"]["gc_set"], {"runs": 2})
+        self.assertEqual(rec["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": "EC"})
+        self.assertEqual(set(rec["keywords"]), {"FID", "TCD", "CO2RR"})
+
+        self.assertEqual(self.links_of(parent), {gc_dsid: "is_part_of", ec_dsid: "is_part_of"})
+        self.assertNotIn((gc_dsid, ec_dsid), self.store["dataset_links"])
+        expected = {primary, *materials.values()}
+        for dsid in (parent, gc_dsid, ec_dsid):
+            linked = {s for s, d in self.store["sample_datasets"] if d == dsid}
+            self.assertEqual(linked, expected)
+
+    def test_parent_copies_the_sample_roles_not_the_ec_lab_header_fields(self):
+        materials = self.materials()
+        roles = {"anode": materials["anode_sample_mfid"], "electrolyte": materials["electrolyte_sample_mfid"]}
+        body = {
+            "gc": {"dataset_fields": {"dataset_name": "TEST_roles"},
+                   "scientific_metadata": {"sample_roles": roles, "gc_set": {"first_run": "r1"}}},
+            "ec": {"dataset_fields": {"dataset_name": "TEST_roles_EC"},
+                   "scientific_metadata": {"sample_roles": roles, "anode_material": "Ir/Ta foil"}},
+            **materials,
+        }
+        data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(parent["sample_roles"], roles)
+        self.assertNotIn("anode_material", parent)
+        ec = self.store["datasets"][data["ec"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(ec["anode_material"], "Ir/Ta foil")
+        self.assertEqual(ec["sample_roles"], roles)
+
+    def test_confirm_without_mpt_creates_parent_and_gc_only(self):
+        before = len(self.store["datasets"])
+        res = self.confirm(self.materials(), with_ec=False)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertIsNone(data["ec"])
+        self.assertEqual(len(self.store["datasets"]), before + 2)
+        parent = data["parent"]["dataset_mfid"]
+        self.assertEqual(self.links_of(parent), {data["gc"]["dataset_mfid"]: "is_part_of"})
+        self.assertEqual(self.store["datasets"][parent]["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": None})
+
+    def test_confirm_retry_reuses_parent_and_children_without_duplicate_links(self):
+        materials = self.materials()
+        first = self.confirm(materials).get_json()
+        parent = first["parent"]["dataset_mfid"]
+        gc_dsid, ec_dsid = first["gc"]["dataset_mfid"], first["ec"]["dataset_mfid"]
+        datasets_before = len(self.store["datasets"])
+
+        original_link = cruc_client.datasets.link
+
+        def link_once(parent_id, child, relationship_type=None):
+            if (parent_id, child) in self.store["dataset_links"]:
+                raise RuntimeError("409 already linked")
+            return original_link(parent_id, child, relationship_type)
+
+        cruc_client.datasets.link = link_once
+        self.addCleanup(lambda: setattr(cruc_client.datasets, "link", original_link))
+        res = self.confirm(materials, gc_dsid=gc_dsid, ec_dsid=ec_dsid)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertTrue(data["gc"]["reused"])
+        self.assertTrue(data["ec"]["reused"])
+        self.assertTrue(data["parent"]["reused"])
+        self.assertEqual(data["parent"]["dataset_mfid"], parent)
+        self.assertEqual(len(self.store["datasets"]), datasets_before)
+        self.assertEqual(self.store["dataset_links"].count((parent, gc_dsid)), 1)
+        self.assertEqual(self.store["dataset_links"].count((parent, ec_dsid)), 1)
+
+    def test_confirm_adds_ec_to_the_existing_parent_when_only_gc_is_reused(self):
+        materials = self.materials()
+        first = self.confirm(materials, with_ec=False).get_json()
+        parent = first["parent"]["dataset_mfid"]
+        data = self.confirm(materials, gc_dsid=first["gc"]["dataset_mfid"]).get_json()
+        self.assertEqual(data["parent"]["dataset_mfid"], parent)
+        self.assertEqual(set(self.links_of(parent)), {first["gc"]["dataset_mfid"], data["ec"]["dataset_mfid"]})
+
+    def test_confirm_reports_files_already_in_a_reused_dataset(self):
+        materials = self.materials()
+        gc_dsid = self.dataset_with_file("GC set", "a" * 64, "20260924_ControlFile_Tobi.CON")
+        data = self.confirm(materials, with_ec=False, gc_dsid=gc_dsid).get_json()
+        self.assertTrue(data["gc"]["reused"])
+        self.assertEqual(data["gc"]["existing_filenames"], ["20260924_ControlFile_Tobi.CON"])
+        fresh = self.confirm(materials, with_ec=False).get_json()
+        self.assertEqual(fresh["gc"]["existing_filenames"], [])
+
+    def test_confirm_without_any_samples_links_none(self):
+        res = self.confirm({}, with_ec=True)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        for kind in ("parent", "gc", "ec"):
+            dsid = data[kind]["dataset_mfid"]
+            self.assertEqual([s for s, d in self.store["sample_datasets"] if d == dsid], [])
+
+    def test_confirm_requires_gc_and_rejects_samples_from_other_projects(self):
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json=self.materials())
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("gc is required", res.get_json()["error"])
+
+        before = len(self.store["datasets"])
+        materials = self.materials()
+        materials["electrolyte_sample_mfid"] = self.sample("Elsewhere", "proj-2")
+        res = self.confirm(materials)
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("belongs to project", res.get_json()["error"])
+        self.assertEqual(len(self.store["datasets"]), before)
+
+    # set-status
+
+    def gc_dataset(self, name, files, project_id="proj-1", measurement="Gas Chromatography", first_run="run1"):
+        dsid = cruc_client.datasets.create(Dataset(
+            dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=INSTRUMENT_MFID,
+            measurement=measurement,
+        ))["dataset_mfid"]
+        self.store["datasets"][dsid]["scientific_metadata"] = {"gc_set": {"first_run": first_run}}
+        self.store["files"][dsid] = [
+            {"mfid": f"F{i:025d}"[:26], "filename": fname, "sha256_hash": sha, "etag": f"etag-{fname}"}
+            for i, (fname, sha) in enumerate(files.items())
+        ]
+        return dsid
+
+    def status(self, sets):
+        res = self.client.post("/b30-gc-ec/api/set-status", json={"sets": sets})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return {s["name"]: s for s in res.get_json()["sets"]}
+
+    @staticmethod
+    def set_payload(name, files, fid_log=None, first_run="run1"):
+        return {"name": name, "fid_log": fid_log or next(iter(files)), "first_run": first_run,
+                "files": [{"name": n, "sha256": sha} for n, sha in files.items()]}
+
+    def test_set_status_classifies_uploaded_changed_and_new_sets(self):
+        done_files = {"a_FID.LOG": "1" * 64, "a_TCD.LOG": "2" * 64, "x.CON": "3" * 64}
+        done = self.gc_dataset("a", done_files)
+        grown = self.gc_dataset("b", {"b_FID.LOG": "4" * 64, "b_TCD.LOG": "5" * 64, "x.CON": "3" * 64})
+        before = len(self.store["datasets"])
+
+        result = self.status([
+            self.set_payload("a", done_files),
+            self.set_payload("b", {"b_FID.LOG": "6" * 64, "b_TCD.LOG": "5" * 64, "x.CON": "3" * 64, "r1.ASC": "7" * 64}),
+            self.set_payload("c", {"c_FID.LOG": "8" * 64, "c_TCD.LOG": "9" * 64}),
+        ])
+        self.assertEqual(len(self.store["datasets"]), before)
+        self.assertEqual(result["a"]["status"], "uploaded")
+        self.assertEqual(result["a"]["gc_dsid"], done)
+        self.assertEqual({f["state"] for f in result["a"]["files"].values()}, {"stored"})
+
+        self.assertEqual(result["b"]["status"], "changed")
+        self.assertEqual(result["b"]["gc_dsid"], grown)
+        files = result["b"]["files"]
+        self.assertEqual(files["b_FID.LOG"]["state"], "changed")
+        self.assertEqual(files["b_FID.LOG"]["etag"], "etag-b_FID.LOG")
+        self.assertTrue(files["b_FID.LOG"]["file_mfid"])
+        self.assertEqual(files["b_TCD.LOG"]["state"], "stored")
+        self.assertEqual(files["r1.ASC"], {"state": "new"})
+
+        self.assertEqual(result["c"]["status"], "new")
+        self.assertNotIn("gc_dsid", result["c"])
+
+    def test_set_status_does_not_match_another_experiment_with_the_same_generic_name(self):
+        # Two folders whose logs are both called GC_FID.LOG: same set name, different runs.
+        self.gc_dataset("GC", {"GC_FID.LOG": "1" * 64, "GC_TCD.LOG": "2" * 64}, first_run="20260717_01_Flush_FID01")
+        result = self.status([self.set_payload(
+            "GC", {"GC_FID.LOG": "3" * 64, "GC_TCD.LOG": "4" * 64}, first_run="20260924_01_testing_FID01",
+        )])
+        self.assertEqual(result["GC"]["status"], "new")
+        self.assertNotIn("gc_dsid", result["GC"])
+
+    def test_set_status_matches_the_same_grown_log_by_name_and_first_run(self):
+        dsid = self.gc_dataset("GC", {"GC_FID.LOG": "1" * 64}, first_run="20260717_01_Flush_FID01")
+        self.gc_dataset("GC", {"GC_FID.LOG": "5" * 64}, first_run="other_FID01")
+        result = self.status([self.set_payload("GC", {"GC_FID.LOG": "9" * 64}, first_run="20260717_01_Flush_FID01")])
+        self.assertEqual(result["GC"]["gc_dsid"], dsid)
+        self.assertEqual(result["GC"]["files"]["GC_FID.LOG"]["state"], "changed")
+
+    def test_set_status_finds_a_renamed_dataset_by_its_fid_log(self):
+        dsid = self.gc_dataset("renamed by user", {"a_FID.LOG": "1" * 64})
+        result = self.status([self.set_payload("a", {"a_FID.LOG": "1" * 64, "a_TCD.LOG": "2" * 64})])
+        self.assertEqual(result["a"]["gc_dsid"], dsid)
+        self.assertEqual(result["a"]["status"], "changed")
+
+    def test_set_status_uses_a_given_gc_dataset_first(self):
+        self.gc_dataset("a", {"a_FID.LOG": "1" * 64})
+        edited = self.gc_dataset("a, renamed in the preview", {"a_FID.LOG": "2" * 64})
+        payload = {**self.set_payload("a", {"a_FID.LOG": "2" * 64}), "gc_dsid": edited}
+        result = self.status([payload])
+        self.assertEqual(result["a"]["gc_dsid"], edited)
+        self.assertEqual(result["a"]["status"], "uploaded")
+
+    def test_set_status_reports_each_files_newest_ingestion_and_whether_it_is_current(self):
+        files = {"a_FID.LOG": "1" * 64, "a_TCD.LOG": "2" * 64, "x.CON": "3" * 64}
+        dsid = self.gc_dataset("a", files)
+        recs = {f["filename"]: f for f in self.store["files"][dsid]}
+        recs["a_FID.LOG"]["storage_path"] = f"{dsid}/a_FID.LOG@v2"
+        recs["x.CON"]["storage_path"] = f"{dsid}/x.CON"
+        fid, con = recs["a_FID.LOG"]["mfid"], recs["x.CON"]["mfid"]
+        self.store["ingestion_requests"][dsid] = [
+            # The FID log was replaced after this request: it ingested the old content.
+            {"id": 3, "file_mfid": fid, "status": "complete", "file_to_upload": f"{dsid}/a_FID.LOG@v1", "time_created": "t3"},
+            {"id": 2, "file_mfid": con, "status": "started", "file_to_upload": f"{dsid}/x.CON", "time_created": "t2"},
+            {"id": 1, "file_mfid": con, "status": "complete", "file_to_upload": f"{dsid}/x.CON", "time_created": "t1"},
+        ]
+        result = self.status([self.set_payload("a", files)])["a"]["files"]
+        self.assertEqual(result["a_FID.LOG"]["ingestion"]["current"], False)
+        self.assertEqual(result["a_FID.LOG"]["ingestion"]["status"], "complete")
+        self.assertEqual(result["x.CON"]["ingestion"], {
+            "request_id": 2, "status": "started", "ingestion_class": None, "time_created": "t2", "current": True,
+        })
+        self.assertIsNone(result["a_TCD.LOG"]["ingestion"])
+
+    def test_set_status_ignores_other_projects_and_non_gc_datasets(self):
+        files = {"a_FID.LOG": "1" * 64}
+        self.gc_dataset("a", files, project_id="proj-2")
+        self.gc_dataset("a", files, measurement="GC-EC Experiment")
+        result = self.status([self.set_payload("a", files)])
+        self.assertEqual(result["a"]["status"], "new")
+
+    def test_set_status_reports_the_parent_of_an_uploaded_set(self):
+        data = self.confirm(self.materials(), with_ec=False).get_json()
+        gc_dsid = data["gc"]["dataset_mfid"]
+        self.store["files"][gc_dsid] = [{"mfid": "F" * 26, "filename": "s_FID.LOG", "sha256_hash": "1" * 64}]
+        result = self.status([self.set_payload("20260924_01_testing", {"s_FID.LOG": "1" * 64})])
+        entry = result["20260924_01_testing"]
+        self.assertEqual(entry["gc_dsid"], gc_dsid)
+        self.assertEqual(entry["parent_dsid"], data["parent"]["dataset_mfid"])
+
+    def test_set_status_validates_input(self):
+        for body in ({}, {"sets": []}, {"sets": [{"name": "a", "files": [{"name": "x", "sha256": "short"}]}]}):
+            res = self.client.post("/b30-gc-ec/api/set-status", json=body)
+            self.assertEqual(res.status_code, 400, body)
+
+    def test_prepare_preview_finds_a_grown_sets_gc_dataset_by_name_and_first_run(self):
+        # The FID log grew, so its hash matches nothing; the page did not send gc_dsid.
+        dsid = self.gc_dataset("TEST_set", {"TEST_set_FID.LOG": "1" * 64}, first_run="r_FID07")
+        self.gc_dataset("TEST_set", {"x": "2" * 64}, first_run="other_FID01")
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "9" * 64, "set_name": "TEST_set", "first_run": "r_FID07",
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["gc"], {"dsid": dsid, "reused_dataset": True})
+
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "9" * 64, "set_name": "TEST_set", "first_run": "unknown_FID01",
+        })
+        self.assertEqual(res.get_json()["gc"], {"dsid": None, "reused_dataset": False})
+
+    def test_prepare_preview_accepts_a_known_gc_dataset_and_checks_it(self):
+        dsid = self.gc_dataset("a", {"a_FID.LOG": "1" * 64})
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_dsid": dsid, **self.materials()})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["gc"], {"dsid": dsid, "reused_dataset": True})
+
+        other = self.gc_dataset("a", {"a_FID.LOG": "1" * 64}, project_id="proj-2")
+        not_gc = self.gc_dataset("b", {}, measurement="Chronoamperometry")
+        for bad in (other, not_gc, "nope"):
+            res = self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_dsid": bad, **self.materials()})
+            self.assertEqual(res.status_code, 400, bad)
+
+    # calibration
+
+    def calibration(self, name, timestamp, instrument=INSTRUMENT_MFID, project_id="proj-2",
+                    measurement="Gas Chromatography", data_type="Calibration"):
+        # Shaped like production's calibration: GC measurement, data_type "Calibration".
+        return cruc_client.datasets.create(Dataset(
+            dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=instrument,
+            measurement=measurement, data_type=data_type, timestamp=timestamp,
+        ))["dataset_mfid"]
+
+    def test_confirm_links_the_calibration_in_force_when_the_run_was_measured(self):
+        self.calibration("old", "2026-01-01T09:00:00")
+        in_force = self.calibration("in force", "2026-01-20T09:00:00")
+        # Uploaded last, but calibrated after the run (first injection 2026-01-27T17:37:03).
+        self.calibration("later", "2026-02-01T09:00:00")
+        self.calibration("other instrument", "2026-01-25T09:00:00", instrument="0tmfg17radzgf000w544pxmwex")
+
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03",
+        })
+        self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], in_force)
+
+        data = self.confirm(self.materials()).get_json()
+        gc_dsid = data["gc"]["dataset_mfid"]
+        self.assertEqual(data["calibration"]["dataset_mfid"], in_force)
+        self.assertIsNone(data["calibration_warning"])
+        self.assertEqual(self.store["dataset_link_types"][(in_force, gc_dsid)], "is_derived_from")
+        self.assertEqual(self.store["datasets"][gc_dsid]["scientific_metadata"]["calibration_dataset_mfid"], in_force)
+        # Only the GC dataset is calibrated; the parent and EC datasets are not linked to it.
+        self.assertEqual([c for p, c in self.store["dataset_links"] if p == in_force], [gc_dsid])
+
+    def test_a_dataset_with_measurement_calibration_also_counts(self):
+        cal = self.calibration("by measurement", "2026-01-20T09:00:00", measurement="Calibration", data_type=None)
+        self.calibration("ordinary GC run", "2026-01-25T09:00:00", data_type="GC Peak Table")
+        data = self.confirm(self.materials()).get_json()
+        self.assertEqual(data["calibration"]["dataset_mfid"], cal)
+
+    def test_set_status_never_treats_a_calibration_as_a_gc_set(self):
+        cal = self.calibration("a", "2026-01-20T09:00:00", project_id="proj-1")
+        self.store["datasets"][cal]["scientific_metadata"] = {"gc_set": {"first_run": "run1"}}
+        result = self.status([self.set_payload("a", {"a_FID.LOG": "1" * 64})])
+        self.assertEqual(result["a"]["status"], "new")
+
+    def test_confirm_reports_when_no_calibration_precedes_the_run(self):
+        self.calibration("later", "2026-02-01T09:00:00")
+        data = self.confirm(self.materials()).get_json()
+        self.assertIsNone(data["calibration"])
+        self.assertIn("No GC calibration", data["calibration_warning"])
+        self.assertNotIn("calibration_dataset_mfid", self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"])
+
+    def test_a_failed_calibration_link_is_a_warning_not_an_error(self):
+        cal = self.calibration("in force", "2026-01-20T09:00:00")
+        original_link = cruc_client.datasets.link
+
+        def link(parent, child, relationship_type=None):
+            if parent == cal:
+                raise RuntimeError("403 needs EDIT on both datasets")
+            return original_link(parent, child, relationship_type)
+
+        cruc_client.datasets.link = link
+        self.addCleanup(lambda: setattr(cruc_client.datasets, "link", original_link))
+        res = self.confirm(self.materials())
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertIn("Could not link", res.get_json()["calibration_warning"])
+
+    # parallel ingestion flag
+
+    def parallel_flag(self, health=None, error=None):
+        import tools.b30_gc_ec as gcec
+        gcec._api_version_cache.clear()
+        self.addCleanup(gcec._api_version_cache.clear)
+        side = error if error else (lambda *a, **k: health)
+        with patch.object(cruc_client, "_request", side_effect=side):
+            return gcec.api_merges_nested_metadata()
+
+    def test_parallel_ingestion_needs_an_api_that_merges_nested_metadata(self):
+        self.assertTrue(self.parallel_flag({"build": {"api_version": "4.3.0"}}))
+        self.assertTrue(self.parallel_flag({"build": {"api_version": "4.10.2"}}))
+        self.assertFalse(self.parallel_flag({"build": {"api_version": "4.2.0"}}))
+        self.assertFalse(self.parallel_flag({"build": {}}))
+        self.assertFalse(self.parallel_flag(error=RuntimeError("unreachable")))
+
+    def test_page_tells_the_script_whether_to_ingest_in_parallel(self):
+        import tools.b30_gc_ec as gcec
+        for version, expected in (("4.3.0", "true"), ("4.2.0", "false")):
+            gcec._api_version_cache.clear()
+            with patch.object(cruc_client, "_request", return_value={"build": {"api_version": version}}):
+                html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+            self.assertIn(f"const GC_PARALLEL_INGESTION = {expected};", html)
+        gcec._api_version_cache.clear()
+
+    # ingestion-status
+
+    def test_ingestion_status_lists_requests_for_a_dataset_in_the_project(self):
+        dsid = self.dataset_with_file("GC set", "a" * 64, "x.CON")
+        self.store["ingestion_requests"][dsid] = [
+            {"id": 7, "file_mfid": "F1", "status": "complete", "ingestion_class": "GCControlFileIngestor",
+             "time_created": "t0", "time_completed": "t1"},
+        ]
+        res = self.client.get(f"/b30-gc-ec/api/ingestion-status?dataset_mfid={dsid}")
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["requests"], [{
+            "request_id": 7, "file_mfid": "F1", "status": "complete",
+            "ingestion_class": "GCControlFileIngestor", "time_created": "t0", "time_completed": "t1",
+        }])
+
+    def test_ingestion_status_rejects_invalid_ids_and_other_projects(self):
+        res = self.client.get("/b30-gc-ec/api/ingestion-status?dataset_mfid=nope")
+        self.assertEqual(res.status_code, 400)
+        other = self.dataset_with_file("Elsewhere", "c" * 64, "x.CON", project_id="proj-2")
+        res = self.client.get(f"/b30-gc-ec/api/ingestion-status?dataset_mfid={other}")
+        self.assertEqual(res.status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

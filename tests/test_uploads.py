@@ -77,6 +77,50 @@ class UploadRoutesTests(unittest.TestCase):
         self.assertIn("image.tif already exists", body["error"])
         self.assertFalse(body["retryable"])
 
+    def replace(self, **overrides):
+        body = {"dataset_mfid": DATASET, "file_mfid": FILE, "etag": '"v1"', "size": 100,
+                "idempotency_key": "b" * 32, **overrides}
+        return self.client.post("/api/uploads/initiate-replace", json=body)
+
+    def test_initiate_replace_starts_a_session_for_a_file_of_the_dataset(self):
+        self.login()
+        with patch("routes.uploads.cruc_client.files.get", return_value={"dataset_mfid": DATASET, "filename": "a.LOG"}), \
+             patch("routes.uploads.crucible_api.multipart_initiate_replace",
+                   return_value={"state": "uploading", "upload_id": "up-2", "part_size": 8388608}) as call:
+            response = self.replace()
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.get_json(), {"state": "uploading", "upload_id": "up-2", "part_size": 8388608})
+        call.assert_called_once_with(FILE, 100, "b" * 32, '"v1"')
+
+    def test_initiate_replace_rejects_files_of_other_datasets(self):
+        self.login()
+        with patch("routes.uploads.cruc_client.files.get", return_value={"dataset_mfid": "0tqn3vn2xhrbs00069f98s8s95"}), \
+             patch("routes.uploads.crucible_api.multipart_initiate_replace") as call:
+            response = self.replace()
+        self.assertEqual(response.status_code, 403)
+        call.assert_not_called()
+
+    def test_initiate_replace_validates_input(self):
+        self.login()
+        with patch("routes.uploads.crucible_api.multipart_initiate_replace") as call:
+            for overrides in ({"etag": "*"}, {"etag": "bad\netag"}, {"etag": None}, {"file_mfid": "x"},
+                              {"size": 0}, {"idempotency_key": "short"}):
+                with self.subTest(overrides=overrides):
+                    self.assertEqual(self.replace(**overrides).status_code, 400)
+        call.assert_not_called()
+        self.assertEqual(self.replace(dataset_mfid="nope").status_code, 400)
+
+    def test_initiate_replace_reports_a_changed_file(self):
+        self.login()
+        error = http_error(412, {"code": "etag_mismatch", "etag": '"v2"', "message": "changed"})
+        with patch("routes.uploads.cruc_client.files.get", return_value={"dataset_mfid": DATASET, "filename": "a.LOG"}), \
+             patch("routes.uploads.crucible_api.multipart_initiate_replace", side_effect=error):
+            response = self.replace()
+        self.assertEqual(response.status_code, 412)
+        body = response.get_json()
+        self.assertEqual(body["code"], "etag_mismatch")
+        self.assertIn("a.LOG changed in Crucible", body["error"])
+
     def test_initiate_validates_input(self):
         self.login()
         for overrides in ({"filename": "../x"}, {"filename": "a\\b"}, {"size": 0}, {"size": True}, {"idempotency_key": "x"}):
@@ -189,8 +233,10 @@ class CrucibleApiWrapperContractTests(unittest.TestCase):
             crucible_api.multipart_abort(DATASET, "up-1")
             crucible_api.request_ingestion(FILE, True, "GdsChipMapIngestor")
             crucible_api.list_ingestion_requests(DATASET)
+            crucible_api.list_ingestion_requests(DATASET, limit=1000, offset=1000)
+            crucible_api.multipart_initiate_replace(FILE, 512, "r" * 32, '"v1"')
 
-        self.assertEqual(len(recorded), 9)
+        self.assertEqual(len(recorded), 11)
         self.assertEqual(recorded[0], ("get", "/print/printers", (), {}))
         self.assertEqual(recorded[1], ("post", f"/resources/{DATASET}/metadata", (), {"json": {"temp_c": 20}}))
         self.assertEqual(recorded[2], (
@@ -217,7 +263,15 @@ class CrucibleApiWrapperContractTests(unittest.TestCase):
         ))
         self.assertEqual(recorded[8], (
             "get", "/ingestion_requests", (),
-            {"params": {"dataset_mfid": DATASET, "limit": 100}},
+            {"params": {"dataset_mfid": DATASET, "limit": 100, "offset": 0}},
+        ))
+        self.assertEqual(recorded[9], (
+            "get", "/ingestion_requests", (),
+            {"params": {"dataset_mfid": DATASET, "limit": 1000, "offset": 1000}},
+        ))
+        self.assertEqual(recorded[10], (
+            "post", f"/files/{FILE}/upload/multipart/initiate", (),
+            {"retry": False, "json": {"size": 512}, "headers": {"Idempotency-Key": "r" * 32, "If-Match": '"v1"'}},
         ))
 
     def test_upload_ingest_endpoint_end_to_end_with_fake_crucible(self):

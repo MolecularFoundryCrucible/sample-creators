@@ -179,6 +179,54 @@ def initiate():
     })
 
 
+# An ETag from the dataset's file list, sent back as If-Match. "*" (any version) is not
+# accepted from the browser: a replace must name the version the user decided to replace.
+ETAG_RE = re.compile(r'^(W/)?"?[\x21\x23-\x7e]{1,200}"?$')
+
+
+@uploads_bp.route("/initiate-replace", methods=["POST"])
+def initiate_replace():
+    """Start replacing an existing file of the dataset with new content of the same name."""
+    data = _body()
+    dataset_mfid = data.get("dataset_mfid")
+    _require_dataset(dataset_mfid)
+    file_mfid = data.get("file_mfid")
+    if not isinstance(file_mfid, str) or not is_mfid(file_mfid):
+        raise UploadError(400, "file_mfid must be a 26-character MFID.")
+    etag = data.get("etag")
+    if not isinstance(etag, str) or etag == "*" or not ETAG_RE.fullmatch(etag):
+        raise UploadError(400, "Invalid etag.")
+    size = data.get("size")
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MAX_UPLOAD_SIZE:
+        raise UploadError(400, "size must be a positive number of bytes, at most 500 GiB.")
+    key = data.get("idempotency_key")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,64}", key):
+        raise UploadError(400, "Invalid idempotency_key.")
+    # The app's API key can edit any dataset, so check the file really belongs to the
+    # dataset the user may upload into.
+    record = _call(cruc_client.files.get, file_mfid)
+    if record.get("dataset_mfid") != dataset_mfid:
+        raise UploadError(403, "This file doesn't belong to the dataset.")
+
+    try:
+        status = _call(crucible_api.multipart_initiate_replace, file_mfid, size, key, etag)
+    except UploadError as error:
+        if error.code == "etag_mismatch":
+            error.message = f"{record.get('filename') or 'The file'} changed in Crucible since it was checked. Re-check the folder and try again."
+        elif error.code == "replace_in_progress":
+            error.message = f"{record.get('filename') or 'The file'} is already being replaced by another upload."
+        raise
+    if _state(status.get("state")) == "completed" and status.get("existing_file"):
+        return jsonify({"state": "completed", "file": status["existing_file"]})
+    if not status.get("upload_id"):
+        raise UploadError(502, "Crucible did not return an upload id.")
+    return jsonify({
+        "state": _state(status.get("state")),
+        "upload_id": status["upload_id"],
+        "part_size": status.get("part_size"),
+    })
+
+
 @uploads_bp.route("/sign", methods=["POST"])
 def sign():
     data = _body()

@@ -1,5 +1,5 @@
 """Unit tests for Group 1 Migrated Uploaders:
-- b30_gc_ec (/b30-gc-ec)
+- b30_gc_ec (/b30-gc-ec): page render and cross-project guard; routes in test_b30_gc_ec.py
 - insitu_pl (/insitu-pl)
 - dfs_microscope (/dfs-microscope)
 - hip_microscope (/hip-microscope)
@@ -51,7 +51,7 @@ class MigratedUploadersGroup1Tests(unittest.TestCase):
     # 1. Page GET checks for all 4 uploaders
     def test_pages_render_successfully(self):
         endpoints = [
-            ("/b30-gc-ec/", "B30 GC-EC", "gc-files", "gc-anode-mfid"),
+            ("/b30-gc-ec/", "B30 GC-EC", "gc-folder", "gc-mpt-file"),
             ("/insitu-pl/", "Inorganic - In-Situ PL", "std-files", "std-group-as-one"),
             ("/dfs-microscope/", "Nanofab - DFS-Microscope", "std-files", "std-group-as-one"),
             ("/hip-microscope/", "Imaging - HiP-Microscope", "std-files", "std-group-as-one"),
@@ -64,159 +64,6 @@ class MigratedUploadersGroup1Tests(unittest.TestCase):
                 self.assertIn(title_snip, html)
                 self.assertIn(file_id, html)
                 self.assertIn(extra_id, html)
-
-    # 2. b30_gc_ec tests
-    def test_b30_gc_ec_prepare_preview_strictly_read_only(self):
-        anode = cruc_client.samples.create(Sample(
-            sample_name="Anode-1", sample_type="electrode", project_id="proj-1", owner=self.user["orcid"]
-        ))
-        cathode = cruc_client.samples.create(Sample(
-            sample_name="Cathode-1", sample_type="electrode", project_id="proj-1", owner=self.user["orcid"]
-        ))
-        electrolyte = cruc_client.samples.create(Sample(
-            sample_name="Electrolyte-1", sample_type="electrolyte", project_id="proj-1", owner=self.user["orcid"]
-        ))
-
-        initial_dataset_count = len(self.store["datasets"])
-
-        # Call prepare-preview
-        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "first_file_sha256": "1" * 64,
-            "anode_sample_mfid": anode["unique_id"],
-            "cathode_sample_mfid": cathode["unique_id"],
-            "electrolyte_sample_mfid": electrolyte["unique_id"],
-        })
-        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-        data = res.get_json()
-        self.assertFalse(data["reused_dataset"])
-        self.assertIsNone(data["dsid"])
-        self.assertEqual(data["resolved_materials"]["anode_material"]["sample_name"], "Anode-1")
-        self.assertEqual(data["resolved_materials"]["cathode_material"]["sample_name"], "Cathode-1")
-        self.assertEqual(data["resolved_materials"]["electrolyte"]["sample_name"], "Electrolyte-1")
-
-        # Verify STRICTLY READ-ONLY in Crucible: zero new datasets
-        self.assertEqual(len(self.store["datasets"]), initial_dataset_count)
-
-    def test_b30_gc_ec_prepare_preview_validates_materials_in_project(self):
-        # Missing material field
-        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "anode_sample_mfid": "something",
-            "cathode_sample_mfid": "",
-            "electrolyte_sample_mfid": "something",
-        })
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("required", res.get_json()["error"])
-
-        # Sample belonging to another project
-        other_sample = cruc_client.samples.create(Sample(
-            sample_name="Other-Proj-Sample", sample_type="electrode", project_id="proj-2", owner=self.user["orcid"]
-        ))
-        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "anode_sample_mfid": other_sample["unique_id"],
-            "cathode_sample_mfid": other_sample["unique_id"],
-            "electrolyte_sample_mfid": other_sample["unique_id"],
-        })
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("No Anode Material sample found", res.get_json()["error"])
-
-    def test_b30_gc_ec_sha256_dataset_reuse_scoped_to_user_and_project(self):
-        sha = "f" * 64
-        # Dataset 1: in proj-1, owned by user
-        ds1 = cruc_client.datasets.create(Dataset(
-            dataset_name="Proj1 Dataset", project_id="proj-1", owner=self.user["orcid"],
-            instrument_mfid="0tmfg17radzgf000w544pxmwer",
-        ))
-        ds1_mfid = ds1["dataset_mfid"]
-        self.store["files"][ds1_mfid] = [{
-            "mfid": "f" + "1" * 25, "filename": "run.mpt", "sha256_hash": sha
-        }]
-
-        # Create valid material samples
-        anode = cruc_client.samples.create(Sample(sample_name="A", sample_type="e", project_id="proj-1", owner=self.user["orcid"]))
-        cathode = cruc_client.samples.create(Sample(sample_name="C", sample_type="e", project_id="proj-1", owner=self.user["orcid"]))
-        electrolyte = cruc_client.samples.create(Sample(sample_name="E", sample_type="el", project_id="proj-1", owner=self.user["orcid"]))
-
-        # prepare-preview in proj-1 detects reuse
-        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "first_file_sha256": sha,
-            "anode_sample_mfid": anode["unique_id"],
-            "cathode_sample_mfid": cathode["unique_id"],
-            "electrolyte_sample_mfid": electrolyte["unique_id"],
-        })
-        self.assertEqual(res.status_code, 200)
-        data = res.get_json()
-        self.assertTrue(data["reused_dataset"])
-        self.assertEqual(data["dsid"], ds1_mfid)
-
-        # Now test with selected_project = proj-2: should NOT reuse ds1 from proj-1!
-        with self.client.session_transaction() as sess:
-            sess["user"] = dict(sess["user"], selected_project="proj-2")
-            sess.modified = True
-
-        # Create materials in proj-2
-        a2 = cruc_client.samples.create(Sample(sample_name="A2", sample_type="e", project_id="proj-2", owner=self.user["orcid"]))
-        c2 = cruc_client.samples.create(Sample(sample_name="C2", sample_type="e", project_id="proj-2", owner=self.user["orcid"]))
-        e2 = cruc_client.samples.create(Sample(sample_name="E2", sample_type="el", project_id="proj-2", owner=self.user["orcid"]))
-
-        res2 = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "first_file_sha256": sha,
-            "anode_sample_mfid": a2["unique_id"],
-            "cathode_sample_mfid": c2["unique_id"],
-            "electrolyte_sample_mfid": e2["unique_id"],
-        })
-        self.assertEqual(res2.status_code, 200)
-        data2 = res2.get_json()
-        self.assertFalse(data2["reused_dataset"])
-        self.assertIsNone(data2["dsid"])
-
-    def test_b30_gc_ec_confirm_upload_creates_and_links(self):
-        anode = cruc_client.samples.create(Sample(sample_name="Anode", sample_type="e", project_id="proj-1", owner=self.user["orcid"]))
-        cathode = cruc_client.samples.create(Sample(sample_name="Cathode", sample_type="e", project_id="proj-1", owner=self.user["orcid"]))
-        electrolyte = cruc_client.samples.create(Sample(sample_name="Electrolyte", sample_type="el", project_id="proj-1", owner=self.user["orcid"]))
-        primary = cruc_client.samples.create(Sample(sample_name="Primary", sample_type="device", project_id="proj-1", owner=self.user["orcid"]))
-
-        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
-            "dataset_fields": {
-                "dataset_name": "Custom_GC_EC_Run",
-                "measurement": "cyclic voltammetry",
-                "data_type": "voltammogram",
-                "session_name": "Test Session",
-            },
-            "scientific_metadata": {
-                "cell_temperature_C": 25.0,
-                "anode_material": {"sample_name": "Anode", "sample_mfid": anode["unique_id"]},
-                "cathode_material": {"sample_name": "Cathode", "sample_mfid": cathode["unique_id"]},
-                "electrolyte": {"sample_name": "Electrolyte", "sample_mfid": electrolyte["unique_id"]},
-                "parse_provenance": {"parsed_locally": True},
-            },
-            "keywords": ["CO2RR", "test"],
-            "sample_unique_id": primary["unique_id"],
-            "anode_sample_mfid": anode["unique_id"],
-            "cathode_sample_mfid": cathode["unique_id"],
-            "electrolyte_sample_mfid": electrolyte["unique_id"],
-        })
-        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-        data = res.get_json()
-        self.assertTrue(data["ok"])
-        dsid = data["dataset_mfid"]
-        self.assertFalse(data["reused"])
-        self.assertIn(dsid, data["hub_url"])
-
-        # Verify dataset record created in store
-        rec = self.store["datasets"][dsid]
-        self.assertEqual(rec["dataset_name"], "Custom_GC_EC_Run")
-        self.assertEqual(rec["measurement"], "cyclic voltammetry")
-        self.assertEqual(rec["instrument_mfid"], "0tmfg17radzgf000w544pxmwer")
-        self.assertIn("CO2RR", rec["keywords"])
-        self.assertEqual(rec["scientific_metadata"]["cell_temperature_C"], 25.0)
-        self.assertTrue(rec["scientific_metadata"]["parse_provenance"]["parsed_locally"])
-
-        # Verify links created for all 4 samples
-        linked_samples = {s for s, d in self.store["sample_datasets"] if d == dsid}
-        self.assertIn(anode["unique_id"], linked_samples)
-        self.assertIn(cathode["unique_id"], linked_samples)
-        self.assertIn(electrolyte["unique_id"], linked_samples)
-        self.assertIn(primary["unique_id"], linked_samples)
 
     # 3. Standard uploaders: sample lookup, disambiguation, creation, printing, dataset creation, postprocess
     def test_sample_lookup_by_mfid_and_name_with_disambiguation(self):
@@ -383,6 +230,7 @@ class MigratedUploadersGroup1Tests(unittest.TestCase):
             sample_name="ValidSample", sample_type="e", project_id="proj-1", owner=self.user["orcid"]
         ))["unique_id"]
         res3 = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "GC set"}},
             "anode_sample_mfid": other_sample,
             "cathode_sample_mfid": valid_sample,
             "electrolyte_sample_mfid": valid_sample,

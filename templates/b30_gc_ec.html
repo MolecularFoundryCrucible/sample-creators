@@ -85,10 +85,10 @@
 
             <!-- Required Material Samples Panel -->
             <section class="section" id="section-materials">
-                <h2>Material Samples (Required)</h2>
+                <h2>Material Samples (Optional)</h2>
                 <p class="help-text">
-                    Scan the Crucible sample MFID for each material. These samples will be linked to the dataset
-                    and their names and MFIDs saved as scientific metadata.
+                    Optionally scan the Crucible sample MFID for each material. The samples given are linked to the GC-EC parent
+                    dataset of this upload and its GC and EC children; which sample was the anode, cathode or electrolyte is recorded as sample_roles.
                 </p>
 
                 <div style="background:#f7fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
@@ -131,22 +131,25 @@
 
         <div class="right-panel">
 
-            <!-- Files & Ingestor -->
+            <!-- GC set (folder) and EC file -->
             <section class="section" id="section-files">
-                <h2>Files & Metadata Review</h2>
+                <h2>GC Set &amp; EC File</h2>
                 <div class="form-group">
-                    <label>Files (.mpt, .log, and companions)</label>
-                    <input type="file" id="gc-files" multiple accept=".mpt,.log,.txt,.csv">
-                    <p class="help-text">Select one or more Bio-Logic EC-Lab (.mpt) or GC (.log) files.</p>
+                    <label>GC data folder</label>
+                    <input type="file" id="gc-folder" webkitdirectory multiple onchange="gcFolderSelected(this.files)">
+                    <p class="help-text">
+                        Select the folder with the GC results. Each FID/TCD log pair, the control file (.CON) it
+                        references and the chromatograms (.ASC) of its runs form one set. One set is uploaded at a time.
+                    </p>
                 </div>
+                <div id="gc-set-plan" class="hidden"></div>
 
-                <div class="form-group">
-                    <label>Ingestor Override</label>
-                    <select id="gc-ingestor">
-                        <option value="">Auto-detect from file extension</option>
-                        <option value="BiologicMptIngestor">BiologicMptIngestor (.mpt)</option>
-                        <option value="GCLogIngestor">GCLogIngestor (.log)</option>
-                    </select>
+                <div class="form-group" style="margin-top:14px;">
+                    <label>EC file (.mpt, optional)</label>
+                    <input type="file" id="gc-mpt-file" accept=".mpt" onchange="gcMptSelected(this.files)">
+                    <div id="gc-mpt-folder-picks" class="hidden" style="margin-top:6px;"></div>
+                    <div id="gc-mpt-status" class="info-text" style="margin-top:4px;">No EC file selected</div>
+                    <p class="help-text">Uploaded to its own EC dataset, which sits next to the GC dataset under the upload's GC-EC parent.</p>
                 </div>
 
                 <div class="form-group">
@@ -161,7 +164,7 @@
 
                 <div class="button-row" style="margin-top:16px;">
                     <button class="btn btn-primary" id="btn-preview-upload" onclick="startPreviewAndUpload()" style="font-size:15px; padding:10px 20px;">
-                        Preview &amp; Upload
+                        Preview &amp; Upload Set
                     </button>
                 </div>
             </section>
@@ -210,6 +213,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script>const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};</script>
 {{ vite_entry('upload') }}
 {{ vite_entry('instrument') }}
 <script src="{{ url_for('static', filename='js/uploader_common.js') }}"></script>

@@ -74,6 +74,13 @@ export const uploadsApi = {
     signal?: AbortSignal
   ) => call<Initiation>("POST", "initiate", input, signal),
 
+  // Replaces an existing file's content. The rest of the session (sign, status, complete,
+  // abort) is the same as a normal upload and keeps the file's MFID and filename.
+  initiateReplace: (
+    input: { dataset_mfid: string; file_mfid: string; etag: string; size: number; idempotency_key: string },
+    signal?: AbortSignal
+  ) => call<Initiation>("POST", "initiate-replace", input, signal),
+
   sign: (
     input: { dataset_mfid: string; upload_id: string; parts: { part_number: number; crc32c: string }[] },
     signal?: AbortSignal

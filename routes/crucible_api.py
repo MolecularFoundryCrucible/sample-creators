@@ -36,6 +36,19 @@ def multipart_initiate(dataset_mfid, filename, size, idempotency_key):
     )
 
 
+def multipart_initiate_replace(file_mfid, size, idempotency_key, etag):
+    """Start replacing an existing file's content; the file keeps its MFID and filename.
+
+    Parts, status, abort and completion then use the dataset's multipart routes. If-Match
+    makes the API refuse (412) when the file changed after the caller read its ETag.
+    """
+    return cruc_client._request(
+        "post", f"/files/{file_mfid}/upload/multipart/initiate",
+        retry=False, json={"size": size},
+        headers={"Idempotency-Key": idempotency_key, "If-Match": etag},
+    )
+
+
 def multipart_sign_parts(dataset_mfid, upload_id, parts):
     # Signed URLs are bearer credentials, so the response body must never reach the logs.
     return cruc_client._request(
@@ -76,6 +89,9 @@ def request_ingestion(file_mfid, requested=True, ingestion_class=None):
     return cruc_client._request("post", f"/files/{file_mfid}/ingest", retry=False, params=params)
 
 
-def list_ingestion_requests(dataset_mfid):
-    """Ingestion requests for one dataset, newest first."""
-    return cruc_client._request("get", "/ingestion_requests", params={"dataset_mfid": dataset_mfid, "limit": 100})
+def list_ingestion_requests(dataset_mfid, limit=100, offset=0):
+    """Ingestion requests for one dataset, newest first (the API allows limit up to 1000)."""
+    return cruc_client._request(
+        "get", "/ingestion_requests",
+        params={"dataset_mfid": dataset_mfid, "limit": limit, "offset": offset},
+    )
