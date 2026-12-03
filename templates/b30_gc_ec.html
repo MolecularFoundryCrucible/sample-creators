@@ -4,12 +4,16 @@
 {% block content %}
 <h1>B30 - Gas Chromatography / Electrochemistry Upload</h1>
 
+{% from "partials/ec_sample_forms.html" import electrolyte_form, sample_form %}
 <div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
   <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
-  <button class="btn tab-btn" type="button" data-tab="tab-recent" onclick="switchTab('tab-recent')">Logbook</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-electrolyte" onclick="switchTab('tab-electrolyte')">Electrolyte</button>
+  {% for type_key, spec in ec_sample_types.items() %}
+  <button class="btn tab-btn" type="button" data-tab="tab-{{ type_key }}" onclick="switchTab('tab-{{ type_key }}')">{{ spec.label }}</button>
+  {% endfor %}
+  <button class="btn tab-btn" type="button" data-tab="tab-default-dataset" onclick="switchTab('tab-default-dataset')">Default Dataset</button>
 </div>
 
-<!-- TAB 1: Data Entry -->
 <div id="tab-entry" class="tab-panel">
     <div class="two-column">
         <div class="left-panel">
@@ -30,102 +34,48 @@
                 </div>
                 <div class="form-group">
                     <label>Project</label>
-                    <select id="project" onchange="setProject()"></select>
+                    <select id="project" onchange="gcEcSetProject()"></select>
                 </div>
                 <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
             </section>
 
-            <!-- Primary Sample (Optional) -->
-            <section class="section" id="section-sample">
-                <h2>Primary Sample (Optional)</h2>
-                <div class="subsection-header">Search</div>
-                <div class="form-group">
-                    <label>Barcode or Sample Name</label>
-                    <div class="input-row">
-                        <input type="text" id="sample_barcode" placeholder="Scan MFID or enter name">
-                        <button class="btn btn-primary" onclick="lookupPrimarySample()">Lookup</button>
-                        <button class="btn btn-secondary" onclick="clearPrimarySample()">Clear</button>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label>Printer</label>
-                    <select id="printer-select"></select>
-                </div>
-                <div class="button-row" style="margin-top: 6px;">
-                    <button class="btn" onclick="printPrimarySampleBarcode()">Print Barcode</button>
-                </div>
-                <div id="sample-status" class="info-text" style="margin-top: 6px;"></div>
-
-                <div id="sample-detail-panel" class="hidden">
-                    <div class="subsection-divider"></div>
-                    <div id="sample-panel-header" class="subsection-header">Sample Details</div>
-                    <div class="form-group">
-                        <label>Sample Name</label>
-                        <input type="text" id="sample_name" placeholder="e.g. name_purpose">
-                        <span id="sample_name_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="form-group">
-                        <label>Sample Type</label>
-                        <div class="typeahead">
-                            <input type="text" id="sample_type" placeholder="e.g. electrode" autocomplete="off">
-                            <div id="sample_type_results" class="typeahead-results hidden"></div>
-                        </div>
-                        <span id="sample_type_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="form-group">
-                        <label>Description</label>
-                        <input type="text" id="sample_description" placeholder="Optional description">
-                        <span id="sample_description_text" class="field-text hidden"></span>
-                    </div>
-                    <div class="button-row hidden" id="create-btn-row">
-                        <button class="btn btn-primary" id="btn-create-sample" onclick="createPrimarySample()">Create Sample</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Required Material Samples Panel -->
+            <!-- Samples of the upload (all optional) -->
             <section class="section" id="section-materials">
-                <h2>Material Samples (Optional)</h2>
+                <h2>Samples (Optional)</h2>
                 <p class="help-text">
-                    Optionally scan the Crucible sample MFID for each material. The samples given are linked to the GC-EC parent
-                    dataset of this upload and its GC and EC children; which sample was the anode, cathode or electrolyte is recorded as sample_roles.
+                    Scan the Crucible sample MFID for each sample used. The samples given are linked to the GC-EC parent
+                    dataset of this upload and its GC and EC children; their roles are recorded as sample_roles.
+                    Create new samples in the tabs above.
                 </p>
-
                 <div style="background:#f7fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
-                    <div class="form-group">
-                        <label><strong>Anode Material:</strong></label>
+                    {% for role, label in sample_slots %}
+                    <div class="form-group"{% if not loop.first %} style="margin-top:10px;"{% endif %}>
+                        <label for="gc-{{ role }}-mfid"><strong>{{ label }}:</strong></label>
                         <div class="input-row">
-                            <input type="text" id="gc-anode-mfid" placeholder="Scan anode sample MFID" oninput="gcMaterialChanged('anode')" onkeydown="if(event.key==='Enter') gcLookupMaterial('anode')">
-                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('anode')">Lookup</button>
+                            <input type="text" id="gc-{{ role }}-mfid" class="gc-sample-slot" data-role="{{ role }}"
+                                   placeholder="Scan {{ label | lower }} sample MFID"
+                                   oninput="gcMaterialChanged('{{ role }}')" onkeydown="if(event.key==='Enter') gcLookupMaterial('{{ role }}')">
+                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('{{ role }}')">Lookup</button>
                         </div>
-                        <div id="gc-anode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                        <div id="gc-{{ role }}-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
                     </div>
-
-                    <div class="form-group" style="margin-top:10px;">
-                        <label><strong>Cathode Material:</strong></label>
-                        <div class="input-row">
-                            <input type="text" id="gc-cathode-mfid" placeholder="Scan cathode sample MFID" oninput="gcMaterialChanged('cathode')" onkeydown="if(event.key==='Enter') gcLookupMaterial('cathode')">
-                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('cathode')">Lookup</button>
-                        </div>
-                        <div id="gc-cathode-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
-                    </div>
-
-                    <div class="form-group" style="margin-top:10px;">
-                        <label><strong>Electrolyte:</strong></label>
-                        <div class="input-row">
-                            <input type="text" id="gc-electrolyte-mfid" placeholder="Scan electrolyte sample MFID" oninput="gcMaterialChanged('electrolyte')" onkeydown="if(event.key==='Enter') gcLookupMaterial('electrolyte')">
-                            <button class="btn btn-primary" type="button" onclick="gcLookupMaterial('electrolyte')">Lookup</button>
-                        </div>
-                        <div id="gc-electrolyte-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
-                    </div>
+                    {% endfor %}
                 </div>
 
                 <div class="form-group" style="margin-top:14px;">
-                    <label>Default Parameters (Dataset MFID)</label>
-                    <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameter dataset MFID">
-                    <p class="help-text">Placeholder only — importing scientific metadata from this dataset is not implemented yet.</p>
+                    <label for="gc-default-parameters-mfid">Default Parameters (Dataset MFID)</label>
+                    <div class="input-row">
+                        <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameters dataset MFID"
+                               oninput="gcDefaultParametersChanged()" onkeydown="if(event.key==='Enter') gcLoadDefaultParameters()">
+                        <button class="btn btn-primary" type="button" onclick="gcLoadDefaultParameters()">Load</button>
+                    </div>
+                    <div id="gc-default-parameters-status" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    <p class="help-text">Fills the empty sample slots from a default-parameters dataset (Default Dataset tab); the upload records which one was used.</p>
                 </div>
             </section>
+
+        </div>
+
 
         </div>
 
@@ -180,42 +130,77 @@
     </div>
 </div>
 
-<!-- TAB 2: Recent Datasets Logbook -->
-<div id="tab-recent" class="tab-panel" style="display:none;">
+<!-- Sample creation tabs: the same forms and routes as the Electrochemistry Sample Creator -->
+<div id="tab-electrolyte" class="tab-panel" style="display:none;">
+    <p class="help-text">Log in on the Entry tab first. A new electrolyte can be used as the anolyte or catholyte of this upload.</p>
+    {{ electrolyte_form() }}
+</div>
+{% for type_key, spec in ec_sample_types.items() %}
+<div id="tab-{{ type_key }}" class="tab-panel" style="display:none;">
+    <p class="help-text">Log in on the Entry tab first. A new {{ spec.label | lower }} fills its sample slot on the Entry tab.</p>
+    {{ sample_form(type_key, spec) }}
+</div>
+{% endfor %}
+
+<!-- Default parameters dataset -->
+<div id="tab-default-dataset" class="tab-panel" style="display:none;">
     <section class="section">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <h2>Recent B30 GC-EC Datasets</h2>
-            <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="loadRecentDatasets()">Refresh</button>
-                <button class="btn btn-secondary" onclick="exportCsv()">Export CSV</button>
+        <h2>Default Parameters Dataset</h2>
+        <p class="help-text">Records an experiment's usual setup and samples. Load it on the Entry tab to fill the sample slots of an upload.</p>
+        <form id="default-dataset-form" onsubmit="createDefaultDataset(event)">
+            <div class="form-group">
+                <label for="dd-dataset-name"><strong>Dataset Name</strong></label>
+                <input type="text" id="dd-dataset-name" placeholder="e.g. CO2RR_MEA_cell_default_v1" required style="max-width:480px;">
             </div>
-        </div>
-        <div style="overflow:auto; max-height:600px;">
-            <table class="preview-table" style="table-layout:fixed; width:100%;">
-                <thead>
-                    <tr>
-                        <th style="width:140px;">Date</th>
-                        <th style="width:160px;">User</th>
-                        <th style="width:200px;">Dataset Name</th>
-                        <th style="width:160px;">Measurement</th>
-                        <th style="width:130px;">Data Type</th>
-                        <th style="width:220px;">Dataset ID</th>
-                        <th>Comment</th>
-                    </tr>
-                </thead>
-                <tbody id="recent-table-body">
-                    <tr><td colspan="7">Loading datasets…</td></tr>
-                </tbody>
-            </table>
+            {% for section in default_dataset_sections %}
+            <div class="subsection-divider"></div>
+            <div class="subsection-header">{{ section.label }}</div>
+            <div class="params-row" style="flex-wrap:wrap;">
+                {% for field in section.fields %}
+                {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}
+                <div class="form-group">
+                    <label for="{{ field_id }}">{{ field.label }}</label>
+                    {% if field.type == 'select' %}
+                    <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}">
+                        <option value="">Select…</option>
+                        {% for option in field.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
+                    </select>
+                    {% elif field.type == 'sample' %}
+                    <div class="input-row">
+                        <input type="text" id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}"
+                               placeholder="Scan MFID" oninput="ddSampleChanged('{{ field_id }}')"
+                               onkeydown="if(event.key==='Enter') ddLookupSample('{{ field_id }}')">
+                        <button class="btn btn-secondary" type="button" onclick="ddLookupSample('{{ field_id }}')">Lookup</button>
+                    </div>
+                    <div id="{{ field_id }}-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
+                    {% else %}
+                    <input type="text" id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}"
+                           placeholder="{{ field.placeholder or '' }}">
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+            {% endfor %}
+            <div class="button-row" style="margin-top:16px;">
+                <button type="submit" class="btn btn-primary" id="dd-create">Create Default Parameters Dataset</button>
+            </div>
+        </form>
+        <div id="dd-created" class="dataset-saved hidden">
+            <div class="dataset-saved-name" id="dd-created-name"></div>
+            <div class="dataset-saved-id" id="dd-created-id"></div>
         </div>
     </section>
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script>const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};</script>
+<script>
+const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};
+const EC_SAMPLE_TYPES = {{ ec_sample_types | default({}) | tojson }};
+</script>
 {{ vite_entry('upload') }}
 {{ vite_entry('instrument') }}
 <script src="{{ url_for('static', filename='js/uploader_common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/ec_samples.js') }}"></script>
 <script src="{{ url_for('static', filename='js/b30_gc_ec.js') }}"></script>
 {% endblock %}

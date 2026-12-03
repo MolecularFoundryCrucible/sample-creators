@@ -1,148 +1,22 @@
 // B30 GC-EC upload script: one GC set (folder) plus an optional EC (.mpt) file per upload.
 
-let currentPrimarySample = null;
-let currentPreviewPacket = null;
-let currentPreviewPrepareData = null;
-
 document.addEventListener('DOMContentLoaded', async () => {
+    initEcSampleForms();
     await loadUserState();
-    await populatePrinterSelect('printer-select');
+    loadIngredientTypes();
 });
 
-// ========== Primary Sample Handling ==========
-
-async function lookupPrimarySample() {
-    const val = document.getElementById('sample_barcode').value.trim();
-    const status = document.getElementById('sample-status');
-    if (!val) {
-        status.textContent = 'Enter a barcode or sample name';
-        return;
-    }
-    status.textContent = 'Looking up…';
-    try {
-        const res = await api('/b30-gc-ec/api/lookup-sample', 'POST', {
-            sample_unique_id: val,
-            sample_name: val,
-        });
-        currentPrimarySample = res;
-        status.textContent = `✓ Found: ${res.sample_name} (${res.unique_id})`;
-        populatePrimarySampleFields(res);
-        showPrimarySamplePanel('found');
-    } catch (e) {
-        if (e.status === 409 && e.data?.candidates) {
-            showAmbiguousSampleModal(e.data.candidates, (selected) => {
-                currentPrimarySample = selected;
-                document.getElementById('sample_barcode').value = selected.unique_id;
-                status.textContent = `✓ Selected: ${selected.sample_name} (${selected.unique_id})`;
-                populatePrimarySampleFields(selected);
-                showPrimarySamplePanel('found');
-            });
-            status.textContent = 'Multiple candidates found — select from popup.';
-            return;
-        }
-        currentPrimarySample = null;
-        status.textContent = 'Sample not found. Fill details below to create.';
-        showPrimarySamplePanel('create');
-    }
+async function gcEcSetProject() {
+    await setProject();
+    ecSampleProjectChanged();
 }
 
-function clearPrimarySample() {
-    currentPrimarySample = null;
-    document.getElementById('sample_barcode').value = '';
-    document.getElementById('sample_name').value = '';
-    document.getElementById('sample_type').value = '';
-    document.getElementById('sample_description').value = '';
-    document.getElementById('sample-status').textContent = '';
-    showPrimarySamplePanel('hidden');
-}
+registerLogoutReset(() => {
+    resetEcSampleForms();
+    resetSampleSlots();
+});
 
-function populatePrimarySampleFields(sample) {
-    document.getElementById('sample_name').value = sample.sample_name || '';
-    document.getElementById('sample_name_text').textContent = sample.sample_name || '';
-    document.getElementById('sample_type').value = sample.sample_type || '';
-    document.getElementById('sample_type_text').textContent = sample.sample_type || '';
-    document.getElementById('sample_description').value = sample.description || '';
-    document.getElementById('sample_description_text').textContent = sample.description || '';
-}
-
-function showPrimarySamplePanel(mode) {
-    const panel = document.getElementById('sample-detail-panel');
-    const header = document.getElementById('sample-panel-header');
-    const createRow = document.getElementById('create-btn-row');
-    const fieldIds = ['sample_name', 'sample_type', 'sample_description'];
-
-    if (mode === 'hidden') {
-        panel.classList.add('hidden');
-        return;
-    }
-    panel.classList.remove('hidden');
-    if (mode === 'found') {
-        header.textContent = 'Sample Details';
-        createRow.classList.add('hidden');
-        for (const id of fieldIds) {
-            document.getElementById(id).classList.add('hidden');
-            document.getElementById(id + '_text').classList.remove('hidden');
-        }
-    } else {
-        header.textContent = 'Create New Sample';
-        createRow.classList.remove('hidden');
-        for (const id of fieldIds) {
-            document.getElementById(id).classList.remove('hidden');
-            document.getElementById(id + '_text').classList.add('hidden');
-        }
-    }
-}
-
-async function createPrimarySample() {
-    const name = document.getElementById('sample_name').value.trim();
-    const type = document.getElementById('sample_type').value.trim();
-    const desc = document.getElementById('sample_description').value.trim();
-    if (!name || !type) {
-        showAlert('warning', 'Sample Name and Type are required');
-        return;
-    }
-    try {
-        const res = await api('/b30-gc-ec/api/create-sample', 'POST', {
-            sample_name: name,
-            sample_type: type,
-            description: desc,
-        });
-        currentPrimarySample = res;
-        document.getElementById('sample_barcode').value = res.unique_id;
-        document.getElementById('sample-status').textContent = `✓ Created: ${res.sample_name} (${res.unique_id})`;
-        populatePrimarySampleFields(res);
-        showPrimarySamplePanel('found');
-        showAlert('success', `Created sample ${res.sample_name}`);
-    } catch (e) {
-        showAlert('error', `Sample creation failed: ${e.message}`);
-    }
-}
-
-async function printPrimarySampleBarcode() {
-    const printer = document.getElementById('printer-select').value;
-    if (!printer) {
-        showAlert('warning', 'Please select a printer');
-        return;
-    }
-    const sampleId = currentPrimarySample?.unique_id || document.getElementById('sample_barcode').value.trim();
-    const sampleName = currentPrimarySample?.sample_name || '';
-    if (!sampleId) {
-        showAlert('warning', 'No sample to print');
-        return;
-    }
-    try {
-        await api('/b30-gc-ec/api/print-barcode', 'POST', {
-            printer_id: printer,
-            sample_id: sampleId,
-            sample_name: sampleName,
-        });
-        showAlert('success', `Print job sent to ${printer}`);
-    } catch (e) {
-        showAlert('error', `Print failed: ${e.message}`);
-    }
-}
-
-// ========== Required Material Samples Handling ==========
+// ========== Sample slots (all optional) ==========
 
 function gcMaterialChanged(kind) {
     const nameEl = document.getElementById(`gc-${kind}-name`);
@@ -173,6 +47,141 @@ async function gcLookupMaterial(kind) {
     } catch (e) {
         nameEl.textContent = `Lookup failed: ${e.message}`;
         nameEl.style.color = '#9b2c2c';
+    }
+}
+
+function sampleSlotRoles() {
+    return Array.from(document.querySelectorAll('.gc-sample-slot')).map(input => input.dataset.role);
+}
+
+function fillSampleSlot(role, sample) {
+    const input = document.getElementById(`gc-${role}-mfid`);
+    if (!input) return;
+    input.value = sample.unique_id;
+    const nameEl = document.getElementById(`gc-${role}-name`);
+    nameEl.textContent = `✓ ${sample.sample_name}`;
+    nameEl.style.color = '#22543d';
+}
+
+function resetSampleSlots() {
+    for (const role of sampleSlotRoles()) {
+        document.getElementById(`gc-${role}-mfid`).value = '';
+        gcMaterialChanged(role);
+    }
+    gcDefaultParametersChanged();
+    document.getElementById('gc-default-parameters-mfid').value = '';
+}
+
+// A sample created in one of the sample tabs fills its slot; an electrolyte can be either one.
+window.onEcSampleCreated = (typeKey, sample) => {
+    if (typeKey !== 'electrolyte') {
+        fillSampleSlot(typeKey, sample);
+        showAlert('info', `${sample.sample_name} is set as the ${typeKey.replace('_', ' ')} on the Entry tab.`);
+        return;
+    }
+    showModal(
+        'Use the new electrolyte?',
+        `<p>Use <strong>${escapeHtml(sample.sample_name)}</strong> in this upload as:</p>`,
+        () => fillSampleSlot('anolyte', sample),
+        'Anolyte',
+        { label: 'Catholyte', onClick: () => fillSampleSlot('catholyte', sample) },
+    );
+};
+
+// ========== Default parameters ==========
+
+let gcDefaultParameters = null; // { dataset_mfid, dataset_name } once loaded
+
+function gcDefaultParametersChanged() {
+    gcDefaultParameters = null;
+    const status = document.getElementById('gc-default-parameters-status');
+    if (status) status.textContent = '';
+}
+
+async function gcLoadDefaultParameters() {
+    const input = document.getElementById('gc-default-parameters-mfid');
+    const status = document.getElementById('gc-default-parameters-status');
+    const mfid = input.value.trim();
+    if (!mfid) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please select a project first.');
+        return;
+    }
+    status.textContent = 'Loading…';
+    try {
+        const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
+        gcDefaultParameters = { dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name };
+        const filled = [];
+        for (const [role, sampleMfid] of Object.entries(res.slots || {})) {
+            const slot = document.getElementById(`gc-${role}-mfid`);
+            if (!slot || slot.value.trim()) continue;
+            slot.value = sampleMfid;
+            filled.push(role.replace('_', ' '));
+            gcLookupMaterial(role);
+        }
+        status.textContent = `✓ ${res.dataset_name}` + (filled.length ? ` (filled: ${filled.join(', ')})` : '');
+    } catch (e) {
+        status.textContent = `Load failed: ${e.message}`;
+    }
+}
+
+// ========== Default Dataset tab ==========
+
+function ddSampleChanged(fieldId) {
+    const nameEl = document.getElementById(`${fieldId}-name`);
+    nameEl.textContent = 'Not looked up';
+    nameEl.style.color = '#718096';
+}
+
+async function ddLookupSample(fieldId) {
+    const input = document.getElementById(fieldId);
+    const nameEl = document.getElementById(`${fieldId}-name`);
+    const value = input.value.trim();
+    if (!value) return;
+    nameEl.textContent = 'Looking up…';
+    try {
+        const res = await api('/b30-gc-ec/api/lookup-sample', 'POST', { sample_unique_id: value });
+        input.value = res.unique_id;
+        nameEl.textContent = `✓ ${res.sample_name}`;
+        nameEl.style.color = '#22543d';
+    } catch (e) {
+        nameEl.textContent = `Lookup failed: ${e.message}`;
+        nameEl.style.color = '#9b2c2c';
+    }
+}
+
+async function createDefaultDataset(event) {
+    event.preventDefault();
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
+    }
+    const metadata = {};
+    for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
+        const value = field.value.trim();
+        if (!value) continue;
+        const section = field.dataset.section;
+        const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
+        target[field.dataset.key] = value;
+    }
+    const button = document.getElementById('dd-create');
+    button.disabled = true;
+    try {
+        const res = await api('/b30-gc-ec/api/default-datasets', 'POST', {
+            dataset_name: document.getElementById('dd-dataset-name').value.trim(),
+            scientific_metadata: metadata,
+        });
+        document.getElementById('dd-created-name').textContent = res.dataset_name;
+        document.getElementById('dd-created-id').innerHTML = `Dataset MFID: ${escapeHtml(res.dataset_mfid)} · `
+            + `<a href="${escapeHtml(res.hub_url)}" target="_blank">View in Crucible Hub &rarr;</a>`;
+        document.getElementById('dd-created').classList.remove('hidden');
+        document.getElementById('default-dataset-form').reset();
+        document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
+        showAlert('success', `Created default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
+    } catch (e) {
+        showAlert('error', e.message);
+    } finally {
+        button.disabled = false;
     }
 }
 
@@ -469,32 +478,33 @@ function clearSelectedMpt() {
 
 // ========== Preview & Upload Flow ==========
 
+// role -> sample MFID for every filled slot.
 function readMaterialInputs() {
-    return {
-        anodeMfid: document.getElementById('gc-anode-mfid').value.trim(),
-        cathodeMfid: document.getElementById('gc-cathode-mfid').value.trim(),
-        electrolyteMfid: document.getElementById('gc-electrolyte-mfid').value.trim(),
-    };
+    const slots = {};
+    for (const role of sampleSlotRoles()) {
+        const value = document.getElementById(`gc-${role}-mfid`).value.trim();
+        if (value) slots[role] = value;
+    }
+    return slots;
 }
 
 // Crucible sample links carry no role, and two electrodes share a sample_type, so the role of
 // each linked sample in this experiment is recorded as sample_roles (role -> sample MFID).
 // anode_material, cathode_material and electrolyte stay the EC-Lab header text from the .mpt.
-const SAMPLE_ROLE_SOURCES = [['anode_material', 'anode'], ['cathode_material', 'cathode'], ['electrolyte', 'electrolyte']];
-
 function setSampleRoles(packet, prepareRes) {
     const resolved = prepareRes.resolved_materials || {};
     const roles = {};
-    for (const [key, role] of SAMPLE_ROLE_SOURCES) {
-        if (resolved[key]?.sample_mfid) roles[role] = resolved[key].sample_mfid;
+    for (const [role, sample] of Object.entries(resolved)) {
+        if (sample?.sample_mfid) roles[role] = sample.sample_mfid;
     }
-    if (currentPrimarySample?.unique_id) roles.primary = currentPrimarySample.unique_id;
     if (Object.keys(roles).length) packet.scientific_metadata.sample_roles = roles;
     else delete packet.scientific_metadata.sample_roles;
 }
 
 function applyUserInputs(packet, prepareRes, comments, keywords) {
     setSampleRoles(packet, prepareRes);
+    if (gcDefaultParameters) packet.scientific_metadata.default_parameters_dataset_mfid = gcDefaultParameters.dataset_mfid;
+    else delete packet.scientific_metadata.default_parameters_dataset_mfid;
     if (comments) packet.scientific_metadata.comments = comments;
     if (keywords.length) {
         packet.keywords = Array.from(new Set([...(packet.keywords || []), ...keywords]));
@@ -530,7 +540,7 @@ async function startPreviewAndUpload() {
         return;
     }
     // Samples are optional; whichever are given are linked to every dataset of the upload.
-    const { anodeMfid, cathodeMfid, electrolyteMfid } = readMaterialInputs();
+    const slots = readMaterialInputs();
 
     const comments = document.getElementById('gc-comments').value.trim();
     const keywords = document.getElementById('gc-keywords').value.split(',').map(s => s.trim()).filter(Boolean);
@@ -586,9 +596,7 @@ async function startPreviewAndUpload() {
             gc_sha256: gcSha,
             ec_sha256: ecSha,
             ec_filename: mpt ? mpt.name : null,
-            anode_sample_mfid: anodeMfid,
-            cathode_sample_mfid: cathodeMfid,
-            electrolyte_sample_mfid: electrolyteMfid,
+            ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
 
         applyUserInputs(gcPacket, prepareRes, comments, keywords);
@@ -600,7 +608,7 @@ async function startPreviewAndUpload() {
             gc: { ...gcParse, prep: prepareRes.gc },
             ec: ecParse ? { ...ecParse, prep: prepareRes.ec } : null,
             prepareRes,
-            materials: { anodeMfid, cathodeMfid, electrolyteMfid },
+            slots,
         });
     } catch (e) {
         showAlert('error', `Preview generation failed: ${e.message}`);
@@ -686,7 +694,7 @@ function renderPacketSection(prefix, title, part) {
 }
 
 function renderPreviewModal(opts) {
-    const { set, mpt, gc, ec, prepareRes, materials } = opts;
+    const { set, mpt, gc, ec, prepareRes } = opts;
     let html = '<div class="preview-container" style="font-size:13px;">';
 
     html += '<div style="background:#f7fafc; padding:10px; border-radius:4px; border:1px solid #e2e8f0;">';
@@ -700,13 +708,12 @@ function renderPreviewModal(opts) {
         : '<em>none found from before this run</em>');
     html += '<br><strong>Linked samples (all datasets):</strong> ';
     const r = prepareRes.resolved_materials || {};
-    const linked = [];
-    for (const [key, label] of [['anode_material', 'Anode'], ['cathode_material', 'Cathode'], ['electrolyte', 'Electrolyte']]) {
-        if (r[key]) linked.push(`${label} ${escapeHtml(r[key].sample_name)} (<code>${escapeHtml(r[key].sample_mfid)}</code>)`);
-    }
-    const primary = currentPrimarySample?.sample_name;
-    if (primary) linked.push(`Primary ${escapeHtml(primary)}`);
+    const linked = Object.entries(r).map(([role, sample]) =>
+        `${escapeHtml(role.replace('_', ' '))}: ${escapeHtml(sample.sample_name)} (<code>${escapeHtml(sample.sample_mfid)}</code>)`);
     html += linked.length ? linked.join(', ') : '<em>none</em>';
+    if (gcDefaultParameters) {
+        html += `<br><strong>Default parameters:</strong> ${escapeHtml(gcDefaultParameters.dataset_name)} (<code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>)`;
+    }
     if (set.warnings.length) {
         html += `<div class="alert alert-warning" style="margin-top:8px;">${set.warnings.map(w => escapeHtml(w)).join('<br>')}</div>`;
     }
@@ -1048,8 +1055,7 @@ async function setStatusPayload(set, gcDsid) {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { set, mpt, gc, ec, prepareRes, materials } = opts;
-    const primarySampleId = currentPrimarySample?.unique_id || document.getElementById('sample_barcode').value.trim() || null;
+    const { set, mpt, gc, ec, prepareRes, slots } = opts;
 
     const progressSection = document.getElementById('section-progress');
     const progressEl = document.getElementById('gc-upload-progress');
@@ -1074,10 +1080,7 @@ async function executeConfirmAndUpload(opts) {
         const confirmRes = await api('/b30-gc-ec/api/confirm-upload', 'POST', {
             gc: finalizePacket(gc, prepareRes),
             ec: ec ? finalizePacket(ec, prepareRes) : null,
-            sample_unique_id: primarySampleId,
-            anode_sample_mfid: materials.anodeMfid,
-            cathode_sample_mfid: materials.cathodeMfid,
-            electrolyte_sample_mfid: materials.electrolyteMfid,
+            ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
         const gcMfid = confirmRes.gc.dataset_mfid;
         const ecMfid = confirmRes.ec?.dataset_mfid || null;
@@ -1210,29 +1213,6 @@ function offerNextSet() {
 }
 
 function resetPerSetInputs() {
-    clearPrimarySample();
-    for (const kind of ['anode', 'cathode', 'electrolyte']) {
-        document.getElementById(`gc-${kind}-mfid`).value = '';
-        gcMaterialChanged(kind);
-    }
+    resetSampleSlots();
     clearSelectedMpt();
-}
-
-// ========== Logbook Functions ==========
-
-async function loadRecentDatasets() {
-    const tbody = document.getElementById('recent-table-body');
-    if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="7">Loading datasets…</td></tr>';
-    try {
-        const rows = await fetchLogbookRows('/b30-gc-ec');
-        const cols = ['Date', 'User', 'Dataset Name', 'Measurement', 'Data Type', 'Dataset ID', 'Comment'];
-        renderLogbookTable(rows, 'recent-table-body', cols);
-    } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="7">Failed to load datasets: ${escapeHtml(e.message)}</td></tr>`;
-    }
-}
-
-function exportCsv() {
-    downloadLogbookCsv('/b30-gc-ec', 'b30_gc_ec_recent_datasets.csv');
 }
