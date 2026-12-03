@@ -218,6 +218,66 @@ B30_XPS_CONFIG = {
     ],
 }
 
+# ELECTROCHEMISTRY SAMPLES (tools/electrolyte)
+# Sample types created next to electrolytes. Each becomes a sample of `sample_type` plus a record
+# dataset (`<sample_type> record`) holding the fields below; "description" goes on the sample
+# itself. Field types: text, textarea, number (stored as a number), date (YYYY-MM-DD), select
+# (`options` as [value, label]). `file_groups` upload into the record dataset, one folder each.
+# Fields follow the first GC-EC design; scientists will review them after release.
+EC_SAMPLE_TYPES = {
+    "cell_design": {
+        "label": "Cell Design",
+        "sample_type": "cell design",
+        "name_placeholder": "e.g. CO2RR_flow_cell_v1",
+        "fields": [
+            {"key": "cell_type", "label": "Cell Type", "type": "select", "required": True,
+             "options": [["coin_cell", "Coin cell"], ["flow_cell", "Flow cell"], ["h_cell", "H-cell"],
+                         ["electrolyzer", "Electrolyzer"], ["custom", "Custom"]]},
+            {"key": "active_area_cm2", "label": "Active Area (cm²)", "type": "number", "placeholder": "e.g. 5.0"},
+        ],
+        "file_groups": [
+            {"key": "anode_endplate", "label": "Anode Endplate"},
+            {"key": "cathode_endplate", "label": "Cathode Endplate"},
+            {"key": "gaskets", "label": "Gaskets"},
+        ],
+        "file_accept": ".sldprt,.stl,.step,.stp,.igs,.iges,.pdf,.png,.jpg,.jpeg",
+    },
+    "membrane": {
+        "label": "Membrane",
+        "sample_type": "membrane",
+        "name_placeholder": "e.g. Nafion_117_lot42",
+        "fields": [
+            {"key": "membrane_type", "label": "Membrane Type", "type": "text", "required": True,
+             "placeholder": "e.g. Nafion 117, Sustainion X37"},
+            {"key": "thickness_um", "label": "Thickness (μm)", "type": "number", "placeholder": "e.g. 183"},
+            {"key": "acquisition_date", "label": "Acquisition Date", "type": "date"},
+            {"key": "date_package_opened", "label": "Date Package First Opened", "type": "date"},
+            {"key": "purchase_order_number", "label": "Purchase Order Number", "type": "text", "placeholder": "e.g. PO-12345"},
+            {"key": "batch_number", "label": "Batch / Lot Number", "type": "text", "placeholder": "e.g. LOT-ABC-001"},
+            {"key": "storage_method", "label": "Storage Method", "type": "text",
+             "placeholder": "e.g. dry, sealed bag, refrigerated"},
+            {"key": "pretreatment_method", "label": "Pretreatment Method", "type": "text",
+             "placeholder": "e.g. boiled in 0.5 M H2SO4, then DI water"},
+        ],
+    },
+    "reference_electrode": {
+        "label": "Reference Electrode",
+        "sample_type": "reference electrode",
+        "name_placeholder": "e.g. AgAgCl_3M_KCl_01",
+        "fields": [
+            {"key": "electrode_type", "label": "Electrode Type", "type": "select", "required": True,
+             "options": [["Ag/AgCl", "Ag/AgCl"], ["RHE", "RHE (Reversible Hydrogen)"], ["SCE", "SCE (Saturated Calomel)"],
+                         ["Hg/HgO", "Hg/HgO"], ["NHE", "NHE (Normal Hydrogen)"], ["Custom", "Custom"]]},
+            {"key": "serial_number", "label": "Serial Number", "type": "text", "placeholder": "e.g. RE-001"},
+            {"key": "potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "number", "placeholder": "e.g. 0.197"},
+            {"key": "date_first_used", "label": "Date First Used", "type": "date"},
+            {"key": "storage_solution", "label": "Storage Solution", "type": "text",
+             "placeholder": "e.g. 3 M KCl, saturated KCl"},
+            {"key": "filling_solution", "label": "Filling Solution", "type": "text", "placeholder": "e.g. 3 M KCl"},
+        ],
+    },
+}
+
 # TEM SESSION UPLOADERS (B67 m3-Microscope + NCEM TEMs)
 TEM_ACCEPTABLE_FILE_TYPES = [
     ".bcf",
