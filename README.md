@@ -3,7 +3,7 @@
 Flask web apps for Molecular Foundry & ALS sample creation, fabrication tracking, and instrument data entry across three divisions:
 
 - **ALS:** GIWAXS bar creator (`giwaxs`), RGA carrier creator (`rga`)
-- **B30:** AJA & KJLesker Sputter (`b30_sputter`), E-beam (`b30_ebeam`), SEM (`b30_sem`), Raman (`b30_raman`), Electrolytes (`electrolyte`), Schema Forms (`schema_forms`), Barcode Printing (`print_only`)
+- **B30:** AJA & KJLesker Sputter (`b30_sputter`), E-beam (`b30_ebeam`), SEM (`b30_sem`), Raman (`b30_raman`), Electrochemistry samples: electrolytes, membranes, reference electrodes, cell designs (`electrolyte`), Schema Forms (`schema_forms`), Barcode Printing (`print_only`)
 - **B67:** Synthesis Upload (`synthesis`), Fabrication Traveler & GDS Chip Maps (`fabrication`, `chip_maps`)
 
 ## Run locally
