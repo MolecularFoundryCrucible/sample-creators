@@ -2,8 +2,9 @@
 
 Each upload is a GC-EC parent dataset with two children: a GC dataset holding one GC set
 (FID/TCD logs, control file, chromatograms) found in a folder, and an optional EC dataset
-holding the .mpt. All three are linked to the upload's samples (primary sample plus anode,
-cathode and electrolyte materials).
+holding the .mpt. All three are linked to the upload's optional samples (SAMPLE_SLOTS), whose
+roles are recorded as sample_roles. The sample tabs reuse the electrochemistry sample creator
+(tools/electrolyte); the default-parameters dataset is defined by DEFAULT_DATASET_SECTIONS.
 """
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ import time
 from crucible.utils.identifiers import is_mfid
 from flask import Blueprint, jsonify, render_template, request
 
+from config import EC_SAMPLE_TYPES
+from crucible import Dataset
 from routes import crucible_api
 from routes.deposition_common import parse_ts
 from routes.shared import cruc_client, instrument_mfid
@@ -46,11 +49,18 @@ INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
 INGESTOR = ""
 UI_MODE = "preview"
 POST_PROCESSING = []
-SAMPLE_METADATA_FIELDS = {
-    "anode_material": "anode_sample_mfid",
-    "cathode_material": "cathode_sample_mfid",
-    "electrolyte": "electrolyte_sample_mfid",
-}
+# Optional samples of an upload: (role, label). The form field is "<role>_sample_mfid"; the role
+# is recorded in sample_roles. Crucible links carry no role, and two electrodes share a type.
+SAMPLE_SLOTS = (
+    ("anode", "Anode"),
+    ("anolyte", "Anolyte"),
+    ("cathode", "Cathode"),
+    ("catholyte", "Catholyte"),
+    ("cell_design", "Cell Design"),
+    ("membrane", "Membrane"),
+    ("reference_electrode", "Reference Electrode"),
+)
+SAMPLE_METADATA_FIELDS = {role: f"{role}_sample_mfid" for role, _ in SAMPLE_SLOTS}
 
 TOOL_CONFIG = {
     "name": NAME,
@@ -78,7 +88,9 @@ BLUEPRINT = b30_gc_ec_bp
 @b30_gc_ec_bp.route("/")
 def page():
     return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
-                           parallel_ingestion=api_merges_nested_metadata())
+                           parallel_ingestion=api_merges_nested_metadata(),
+                           sample_slots=SAMPLE_SLOTS, ec_sample_types=EC_SAMPLE_TYPES,
+                           default_dataset_sections=DEFAULT_DATASET_SECTIONS)
 
 
 # crucible-api merges nested scientific metadata from 4.3.0 on (PR #566). Before that, files of
@@ -109,11 +121,7 @@ def api_merges_nested_metadata() -> bool:
 register_common_uploader_routes(b30_gc_ec_bp, tool_config=TOOL_CONFIG)
 
 
-MATERIAL_SPECS = (
-    ("anode_material", "Anode Material", "anode_sample_mfid"),
-    ("cathode_material", "Cathode Material", "cathode_sample_mfid"),
-    ("electrolyte", "Electrolyte", "electrolyte_sample_mfid"),
-)
+MATERIAL_SPECS = tuple((role, label, f"{role}_sample_mfid") for role, label in SAMPLE_SLOTS)
 
 
 def _clean(data: dict, key: str) -> str:
@@ -274,7 +282,7 @@ def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
 PARENT_MEASUREMENT = "GC-EC Experiment"
 PARENT_DATA_TYPE = "GC-EC Set"
 # Upload-level metadata copied from the GC child onto the parent.
-PARENT_METADATA_KEYS = ("sample_roles", "comments", "gc_set")
+PARENT_METADATA_KEYS = ("sample_roles", "default_parameters_dataset_mfid", "comments", "gc_set")
 
 
 def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_part_of") -> None:
@@ -377,8 +385,7 @@ def confirm_upload():
     """Create or update one upload: a GC-EC parent with a GC child and an optional EC child.
 
     The parent holds no files; the GC set's files go to the GC child and the .mpt to the
-    EC child. All three datasets are linked to every sample of the upload (primary sample
-    and the anode, cathode and electrolyte materials).
+    EC child. All three datasets are linked to every sample of the upload (SAMPLE_SLOTS).
     """
     user, err = require_logged_in_user()
     if err:
@@ -392,7 +399,6 @@ def confirm_upload():
         return jsonify({"error": "ec must be an object"}), 400
 
     sample_ids = [_clean(data, field) for _, _, field in MATERIAL_SPECS]
-    sample_ids.append(_clean(data, "sample_unique_id"))
     sample_ids = list(dict.fromkeys(s for s in sample_ids if s))
     try:
         for mfid in sample_ids:
@@ -654,6 +660,178 @@ def set_status():
             "files": files,
         })
     return jsonify({"sets": results}), 200
+
+
+# ========== Default parameters ==========
+# A "default parameters" dataset holds an experiment's usual setup (cell, electrodes, GC, linked
+# samples). Loading one fills the upload's sample slots; the upload records its MFID. Sections map
+# to scientific_metadata[section][field] ("" = top level). "sample" fields hold a sample MFID and
+# name the upload slot they fill. Fields follow the first GC-EC design; scientists will review them.
+DEFAULT_DATASET_MEASUREMENT = "GC-EC default parameters"
+_ELECTRODE_TYPES = ["GDE", "thin film", "patterned film", "nanoparticle", "foil", "mesh", "RDE", "RRDE",
+                    "pellet", "single crystal", "MEA", "flow field plate"]
+_FEED_GASES = ["n/a", "CO2", "N2", "H2", "Ar", "O2", "Air"]
+
+
+def _electrode_fields(slot_electrolyte):
+    return [
+        {"key": "type", "label": "Electrode Type", "type": "select", "options": _ELECTRODE_TYPES},
+        {"key": "geometric_surface_area_cm2", "label": "Geometric Surface Area (cm²)", "type": "text", "placeholder": "e.g. 4"},
+        {"key": "gasket_material", "label": "Gasket Material", "type": "text", "placeholder": "e.g. silicone, PTFE, Viton"},
+        {"key": "gasket_thickness_um", "label": "Gasket Thickness (µm)", "type": "text", "placeholder": "e.g. 500"},
+        {"key": "feed_gas", "label": "Feed Gas", "type": "select", "options": _FEED_GASES},
+        {"key": "feed_gas_flow_rate_sccm", "label": "Feed Gas Flow Rate (sccm)", "type": "text", "placeholder": "e.g. 5, n/a"},
+        {"key": "outlet_gas_flow_rate_sccm", "label": "Outlet Gas Flow Rate (sccm)", "type": "text", "placeholder": "e.g. 4.5, n/a"},
+        {"key": "electrolyte_mfid", "label": "Electrolyte MFID", "type": "sample", "slot": slot_electrolyte},
+        {"key": "electrolyte_volume_ml", "label": "Electrolyte Volume (mL)", "type": "text", "placeholder": "e.g. 100"},
+    ]
+
+
+DEFAULT_DATASET_SECTIONS = [
+    {"key": "cell", "label": "Cell", "fields": [
+        {"key": "sample_mfid", "label": "Cell Design MFID", "type": "sample", "slot": "cell_design"},
+        {"key": "type", "label": "Cell Type", "type": "select",
+         "options": ["flow cell", "microfluidic flow cell", "H cell", "beaker cell", "GDE cell", "MEA cell",
+                     "zero gap cell", "coin cell", "scanning droplet cell", "custom cell"]},
+        {"key": "manufacturer", "label": "Manufacturer", "type": "text", "placeholder": "e.g. home-made, Scribner"},
+        {"key": "temperature_C", "label": "Temperature (°C)", "type": "text", "placeholder": "e.g. 25"},
+        {"key": "torque", "label": "Torque", "type": "text", "placeholder": "e.g. 0.1"},
+        {"key": "torque_unit", "label": "Torque Unit", "type": "select", "options": ["N m", "lbf in", "lbf ft"]},
+    ]},
+    {"key": "", "label": "Electrode Configuration", "fields": [
+        {"key": "electrode_configuration", "label": "Configuration", "type": "select",
+         "options": ["two-electrode", "three-electrode"]},
+        {"key": "ir_compensation_ohm", "label": "iR Compensation (Ω)", "type": "text", "placeholder": "e.g. 5.2, n/a"},
+    ]},
+    {"key": "reference_electrode", "label": "Reference Electrode (three-electrode only)", "fields": [
+        {"key": "sample_mfid", "label": "Reference Electrode MFID", "type": "sample", "slot": "reference_electrode"},
+        {"key": "potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "text", "placeholder": "e.g. 0.197"},
+    ]},
+    {"key": "GC", "label": "GC Setup", "fields": [
+        {"key": "carrier_gas_1", "label": "Carrier Gas 1", "type": "select", "options": ["Ar", "N2", "He"]},
+        {"key": "carrier_gas_2", "label": "Carrier Gas 2", "type": "select", "options": ["n/a", "Ar", "N2", "He"]},
+        {"key": "sample_loop_volume_uL", "label": "Sample Loop Volume (µL)", "type": "text", "placeholder": "e.g. 1000"},
+    ]},
+    {"key": "membrane", "label": "Membrane", "fields": [
+        {"key": "sample_mfid", "label": "Membrane MFID", "type": "sample", "slot": "membrane"},
+    ]},
+    {"key": "anode", "label": "Anode", "fields": _electrode_fields("anolyte")},
+    {"key": "cathode", "label": "Cathode", "fields": _electrode_fields("catholyte")},
+]
+_MAX_TEXT = 2000
+
+
+def _default_dataset_slots(metadata: dict) -> dict:
+    """Sample MFIDs a default-parameters dataset names, by upload slot."""
+    slots = {}
+    for section in DEFAULT_DATASET_SECTIONS:
+        values = metadata.get(section["key"]) if section["key"] else metadata
+        if not isinstance(values, dict):
+            continue
+        for field in section["fields"]:
+            value = values.get(field["key"])
+            if field["type"] == "sample" and isinstance(value, str) and value.strip():
+                slots[field["slot"]] = value.strip()
+    return slots
+
+
+def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, list[str], str | None]:
+    """Validated metadata from the form's {section: {field: value}}, and the samples it names."""
+    if not isinstance(raw, dict):
+        return None, [], "scientific_metadata must be an object"
+    metadata, samples = {}, []
+    for section in DEFAULT_DATASET_SECTIONS:
+        given = raw.get(section["key"]) if section["key"] else raw
+        given = given if isinstance(given, dict) else {}
+        values = {}
+        for field in section["fields"]:
+            value = given.get(field["key"])
+            value = value.strip() if isinstance(value, str) else value
+            if value in (None, ""):
+                continue
+            label = f"{section['label']}: {field['label']}"
+            if not isinstance(value, str):
+                return None, [], f"{label} must be text"
+            if field["type"] == "select" and value not in field["options"]:
+                return None, [], f"{label} must be one of: {', '.join(field['options'])}"
+            if field["type"] == "sample":
+                try:
+                    verify_sample_in_project(value, project_id)
+                except (CrossProjectError, LookupError) as e:
+                    return None, [], f"{label}: {e}"
+                samples.append(value)
+            values[field["key"]] = value[:_MAX_TEXT]
+        if section["key"]:
+            if values:
+                metadata[section["key"]] = values
+        else:
+            metadata.update(values)
+    return metadata, list(dict.fromkeys(samples)), None
+
+
+@b30_gc_ec_bp.route("/api/default-datasets", methods=["POST"])
+def create_default_dataset():
+    """Create a default-parameters dataset and link the samples it names."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    name = _clean(data, "dataset_name")
+    if not name:
+        return jsonify({"error": "dataset_name is required"}), 400
+    metadata, samples, problem = _default_dataset_metadata(data.get("scientific_metadata") or {}, user["selected_project"])
+    if problem:
+        return jsonify({"error": problem}), 400
+    try:
+        created = cruc_client.datasets.create(
+            Dataset(
+                dataset_name=name,
+                measurement=DEFAULT_DATASET_MEASUREMENT,
+                owner=user["orcid"],
+                project_id=user["selected_project"],
+                instrument_mfid=instrument_mfid(INSTRUMENT_MFID),
+            ),
+            scientific_metadata=metadata,
+        )
+    except Exception as e:
+        return jsonify({"error": f"Failed creating the default-parameters dataset: {e}"}), 500
+    dsid = created.get("dataset_mfid") or (created.get("created_record") or {}).get("unique_id")
+    failed = []
+    for sample_id in samples:
+        try:
+            cruc_client.datasets.link_sample(dataset_mfid=dsid, sample_mfid=sample_id)
+        except Exception as e:
+            failed.append(f"{sample_id}: {e}")
+    if failed:
+        return jsonify({"error": f"Dataset {dsid} was created, but linking these samples failed: {'; '.join(failed)}",
+                        "dataset_mfid": dsid}), 500
+    return jsonify({"dataset_mfid": dsid, "dataset_name": name, "hub_url": hub_dataset_url(dsid)}), 201
+
+
+@b30_gc_ec_bp.route("/api/default-dataset", methods=["POST"])
+def lookup_default_dataset():
+    """A default-parameters dataset of the selected project, and the sample slots it fills."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    dsid = _clean(request.get_json(silent=True) or {}, "dataset_mfid")
+    if not is_mfid(dsid):
+        return jsonify({"error": "A valid dataset MFID is required"}), 400
+    try:
+        ds = cruc_client.datasets.get(dsid, include_metadata=True)
+    except Exception:
+        return jsonify({"error": f"Dataset '{dsid}' was not found"}), 404
+    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+    if ds_proj != user["selected_project"]:
+        return jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403
+    if ds.get("measurement") != DEFAULT_DATASET_MEASUREMENT:
+        return jsonify({"error": f"Dataset '{dsid}' is not a GC-EC default-parameters dataset"}), 400
+    metadata = ds.get("scientific_metadata") or {}
+    return jsonify({
+        "dataset_mfid": dsid,
+        "dataset_name": ds.get("dataset_name", ""),
+        "slots": _default_dataset_slots(metadata),
+    }), 200
 
 
 @b30_gc_ec_bp.route("/api/ingestion-status", methods=["GET"])

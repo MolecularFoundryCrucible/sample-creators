@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Electrolyte Sample Creator{% endblock %}
+{% from "partials/ec_sample_forms.html" import electrolyte_form, sample_form %}
+
+{% block title %}Electrochemistry Sample Creator{% endblock %}
 
 {% block content %}
-<h1>Electrolyte Sample Creator</h1>
+<h1>Electrochemistry Sample Creator</h1>
 
 <div class="two-column">
     <div class="left-panel">
@@ -21,83 +23,30 @@
             </div>
             <div class="form-group">
                 <label>Project</label>
-                <select id="project" onchange="setElectrolyteProject()"></select>
+                <select id="project" onchange="setEcSampleProject()"></select>
             </div>
             <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
-        </section>
-
-        <section class="section" id="section-printer">
-            <h2>Barcode Printer</h2>
-            <div class="form-group">
-                <label for="printer-name">Printer</label>
-                <div class="input-row">
-                    <select id="printer-name"><option value="">Loading printers…</option></select>
-                    <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('printer-name')">Refresh</button>
-                </div>
-            </div>
-            <button type="button" class="btn btn-primary" id="print-electrolyte" onclick="printElectrolyte()" disabled>
-                Print Created Barcode
-            </button>
         </section>
     </div>
 
     <div class="right-panel">
-        <section class="section">
-            <h2>Electrolyte Details</h2>
-            <form id="electrolyte-form" onsubmit="createElectrolyte(event)">
-                <div class="form-group">
-                    <label for="electrolyte-name">Electrolyte Name</label>
-                    <input type="text" id="electrolyte-name" required>
-                    <p class="help-text" id="electrolyte-name-status"></p>
-                </div>
-                <div class="params-row">
-                    <div class="form-group">
-                        <label for="preparation-date">Date of Preparation</label>
-                        <input type="date" id="preparation-date" required>
-                    </div>
-                    <div class="form-group">
-                        <label for="electrolyte-concentration">Concentration</label>
-                        <input type="text" id="electrolyte-concentration" placeholder="e.g. 1 M" required>
-                    </div>
-                    <div class="form-group">
-                        <label for="electrolyte-ph">pH</label>
-                        <input type="number" id="electrolyte-ph" min="0" max="14" step="any" required>
-                    </div>
-                </div>
-
-                <div class="subsection-divider"></div>
-                <div class="subsection-header">Ingredients</div>
-                <table class="preview-table" style="margin-top:0;">
-                    <thead>
-                        <tr>
-                            <th>Type</th>
-                            <th>Amount</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody id="ingredient-rows"></tbody>
-                </table>
-                <div class="button-row">
-                    <button type="button" class="btn btn-secondary" onclick="addIngredientRow()">Add Ingredient</button>
-                </div>
-
-                <div class="button-row" style="margin-top:16px;">
-                    <button type="submit" class="btn btn-primary" id="create-electrolyte">Create Electrolyte Sample</button>
-                </div>
-            </form>
-
-            <div id="created-electrolyte" class="dataset-saved hidden">
-                <div class="dataset-saved-name" id="created-electrolyte-name"></div>
-                <div class="dataset-saved-id" id="created-electrolyte-id"></div>
-                <table class="preview-table">
-                    <tbody id="created-electrolyte-summary"></tbody>
-                </table>
-            </div>
-        </section>
+        <div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
+            <button class="btn tab-btn active" type="button" data-tab="tab-electrolyte" onclick="switchTab('tab-electrolyte')">Electrolyte</button>
+            {% for type_key, spec in ec_sample_types.items() %}
+            <button class="btn tab-btn" type="button" data-tab="tab-{{ type_key }}" onclick="switchTab('tab-{{ type_key }}')">{{ spec.label }}</button>
+            {% endfor %}
+        </div>
+        <div id="tab-electrolyte" class="tab-panel">{{ electrolyte_form() }}</div>
+        {% for type_key, spec in ec_sample_types.items() %}
+        <div id="tab-{{ type_key }}" class="tab-panel hidden">{{ sample_form(type_key, spec) }}</div>
+        {% endfor %}
     </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
+<script>const EC_SAMPLE_TYPES = {{ ec_sample_types | tojson }};</script>
+{{ vite_entry('upload') }}
+<script src="{{ url_for('static', filename='js/ec_samples.js') }}"></script>
 <script src="{{ url_for('static', filename='js/electrolyte.js') }}"></script>
 {% endblock %}

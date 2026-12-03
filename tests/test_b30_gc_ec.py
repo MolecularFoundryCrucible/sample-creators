@@ -43,7 +43,7 @@ class B30GcEcTests(unittest.TestCase):
         return {
             "anode_sample_mfid": self.sample("Anode", project_id),
             "cathode_sample_mfid": self.sample("Cathode", project_id),
-            "electrolyte_sample_mfid": self.sample("Electrolyte", project_id),
+            "anolyte_sample_mfid": self.sample("Anolyte", project_id),
         }
 
     def dataset_with_file(self, name, sha256, filename, project_id="proj-1"):
@@ -64,7 +64,7 @@ class B30GcEcTests(unittest.TestCase):
         data = res.get_json()
         self.assertEqual(data["gc"], {"dsid": None, "reused_dataset": False})
         self.assertEqual(data["ec"], {"dsid": None, "reused_dataset": False, "file": None})
-        self.assertEqual(data["resolved_materials"]["anode_material"]["sample_name"], "Anode")
+        self.assertEqual(data["resolved_materials"]["anode"]["sample_name"], "Anode")
         self.assertEqual(len(self.store["datasets"]), before)
 
     def test_prepare_preview_without_mpt_has_no_ec(self):
@@ -82,7 +82,7 @@ class B30GcEcTests(unittest.TestCase):
             "gc_sha256": "1" * 64, **materials, "cathode_sample_mfid": "",
         })
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(set(res.get_json()["resolved_materials"]), {"anode_material", "electrolyte"})
+        self.assertEqual(set(res.get_json()["resolved_materials"]), {"anode", "anolyte"})
 
     def test_prepare_preview_requires_gc_hash_and_checks_given_materials(self):
         materials = self.materials()
@@ -95,7 +95,7 @@ class B30GcEcTests(unittest.TestCase):
             "gc_sha256": "1" * 64, **self.materials("proj-2"),
         })
         self.assertEqual(res.status_code, 400)
-        self.assertIn("No Anode Material sample found", res.get_json()["error"])
+        self.assertIn("No Anode sample found", res.get_json()["error"])
 
     def test_prepare_preview_reuses_gc_and_ec_datasets_separately(self):
         gc_dsid = self.dataset_with_file("GC set", "a" * 64, "set_FID.LOG")
@@ -157,7 +157,7 @@ class B30GcEcTests(unittest.TestCase):
 
     # confirm-upload
 
-    def confirm(self, materials, primary=None, with_ec=True, gc_dsid=None, ec_dsid=None):
+    def confirm(self, materials, with_ec=True, gc_dsid=None, ec_dsid=None):
         body = {
             "gc": {
                 "dsid": gc_dsid,
@@ -170,7 +170,6 @@ class B30GcEcTests(unittest.TestCase):
                 "scientific_metadata": {"technique": "gas chromatography", "gc_set": {"runs": 2}},
                 "keywords": ["FID", "TCD"],
             },
-            "sample_unique_id": primary,
             **materials,
         }
         if with_ec:
@@ -187,8 +186,7 @@ class B30GcEcTests(unittest.TestCase):
 
     def test_confirm_creates_parent_with_gc_and_ec_children_and_links_samples(self):
         materials = self.materials()
-        primary = self.sample("Device")
-        res = self.confirm(materials, primary)
+        res = self.confirm(materials)
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         data = res.get_json()
         parent = data["parent"]["dataset_mfid"]
@@ -218,14 +216,14 @@ class B30GcEcTests(unittest.TestCase):
 
         self.assertEqual(self.links_of(parent), {gc_dsid: "is_part_of", ec_dsid: "is_part_of"})
         self.assertNotIn((gc_dsid, ec_dsid), self.store["dataset_links"])
-        expected = {primary, *materials.values()}
+        expected = set(materials.values())
         for dsid in (parent, gc_dsid, ec_dsid):
             linked = {s for s, d in self.store["sample_datasets"] if d == dsid}
             self.assertEqual(linked, expected)
 
     def test_parent_copies_the_sample_roles_not_the_ec_lab_header_fields(self):
         materials = self.materials()
-        roles = {"anode": materials["anode_sample_mfid"], "electrolyte": materials["electrolyte_sample_mfid"]}
+        roles = {"anode": materials["anode_sample_mfid"], "anolyte": materials["anolyte_sample_mfid"]}
         body = {
             "gc": {"dataset_fields": {"dataset_name": "TEST_roles"},
                    "scientific_metadata": {"sample_roles": roles, "gc_set": {"first_run": "r1"}}},
@@ -311,7 +309,7 @@ class B30GcEcTests(unittest.TestCase):
 
         before = len(self.store["datasets"])
         materials = self.materials()
-        materials["electrolyte_sample_mfid"] = self.sample("Elsewhere", "proj-2")
+        materials["anolyte_sample_mfid"] = self.sample("Elsewhere", "proj-2")
         res = self.confirm(materials)
         self.assertEqual(res.status_code, 403)
         self.assertIn("belongs to project", res.get_json()["error"])
@@ -558,6 +556,100 @@ class B30GcEcTests(unittest.TestCase):
                 html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
             self.assertIn(f"const GC_PARALLEL_INGESTION = {expected};", html)
         gcec._api_version_cache.clear()
+
+    # sample tabs, slots and default parameters
+
+    def test_page_has_sample_tabs_and_slots_but_no_logbook_or_primary_sample(self):
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        for marker in ('data-tab="tab-electrolyte"', 'data-tab="tab-membrane"', 'data-tab="tab-reference_electrode"',
+                       'data-tab="tab-cell_design"', 'data-tab="tab-default-dataset"', 'id="electrolyte-form"',
+                       'id="ec-membrane-form"', "js/ec_samples.js", 'id="dd-anode-electrolyte_mfid"'):
+            self.assertIn(marker, html)
+        for role in ("anode", "anolyte", "cathode", "catholyte", "cell_design", "membrane", "reference_electrode"):
+            self.assertIn(f'id="gc-{role}-mfid"', html)
+        for gone in ('data-tab="tab-recent"', 'id="sample_barcode"', 'id="gc-electrolyte-mfid"'):
+            self.assertNotIn(gone, html)
+
+    def test_every_sample_slot_is_linked_to_all_three_datasets(self):
+        slots = {f"{role}_sample_mfid": self.sample(role) for role in
+                 ("anode", "anolyte", "cathode", "catholyte", "cell_design", "membrane", "reference_electrode")}
+        data = self.confirm(slots).get_json()
+        for kind in ("parent", "gc", "ec"):
+            dsid = data[kind]["dataset_mfid"]
+            self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, set(slots.values()))
+
+    def default_metadata(self, cell, anolyte, extra=None):
+        return {"cell": {"sample_mfid": cell, "type": "MEA cell", "torque": "0.1", "torque_unit": "N m"},
+                "electrode_configuration": "two-electrode",
+                "GC": {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"},
+                "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte, "gasket_material": ""},
+                **(extra or {})}
+
+    def test_creates_a_default_parameters_dataset_and_links_its_samples(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        res = self.client.post("/b30-gc-ec/api/default-datasets", json={
+            "dataset_name": "TEST_defaults", "scientific_metadata": self.default_metadata(cell, anolyte, {"unknown": "x"}),
+        })
+        self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
+        dsid = res.get_json()["dataset_mfid"]
+        rec = self.store["datasets"][dsid]
+        self.assertEqual(rec["measurement"], "GC-EC default parameters")
+        self.assertEqual(rec["project_id"], "proj-1")
+        self.assertEqual(rec["scientific_metadata"], {
+            "cell": {"sample_mfid": cell, "type": "MEA cell", "torque": "0.1", "torque_unit": "N m"},
+            "electrode_configuration": "two-electrode",
+            "GC": {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"},
+            "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte},
+        })
+        self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, {cell, anolyte})
+
+    def test_default_parameters_are_validated_and_samples_must_be_in_the_project(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        elsewhere = self.sample("Elsewhere", "proj-2")
+        cases = [
+            ({"dataset_name": "", "scientific_metadata": {}}, "dataset_name is required"),
+            ({"dataset_name": "x", "scientific_metadata": self.default_metadata(cell, anolyte, {"GC": {"carrier_gas_1": "Xe"}})},
+             "GC Setup: Carrier Gas 1 must be one of"),
+            ({"dataset_name": "x", "scientific_metadata": self.default_metadata(cell, elsewhere)}, "belongs to project"),
+        ]
+        before = len(self.store["datasets"])
+        for body, message in cases:
+            with self.subTest(message=message):
+                res = self.client.post("/b30-gc-ec/api/default-datasets", json=body)
+                self.assertEqual(res.status_code, 400)
+                self.assertIn(message, res.get_json()["error"])
+        self.assertEqual(len(self.store["datasets"]), before)
+
+    def test_a_failed_default_parameters_link_is_reported(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        with patch.object(cruc_client.datasets, "link_sample", side_effect=RuntimeError("403")):
+            res = self.client.post("/b30-gc-ec/api/default-datasets", json={
+                "dataset_name": "TEST_defaults", "scientific_metadata": self.default_metadata(cell, anolyte)})
+        self.assertEqual(res.status_code, 500)
+        body = res.get_json()
+        self.assertIn(body["dataset_mfid"], body["error"])
+
+    def test_loading_default_parameters_returns_their_sample_slots(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        dsid = self.client.post("/b30-gc-ec/api/default-datasets", json={
+            "dataset_name": "TEST_defaults", "scientific_metadata": self.default_metadata(cell, anolyte)}).get_json()["dataset_mfid"]
+        res = self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": dsid})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(res.get_json()["slots"], {"cell_design": cell, "anolyte": anolyte})
+
+        other = cruc_client.datasets.create(Dataset(dataset_name="x", project_id="proj-2", owner=self.orcid,
+                                                    measurement="GC-EC default parameters"))["dataset_mfid"]
+        not_defaults = self.gc_dataset("a", {})
+        for bad, status in ((other, 403), (not_defaults, 400), ("nope", 400)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": bad}).status_code, status)
+
+    def test_parent_records_the_default_parameters_used(self):
+        body = {"gc": {"dataset_fields": {"dataset_name": "TEST_set"},
+                       "scientific_metadata": {"default_parameters_dataset_mfid": "0t" + "d" * 24, "gc_set": {}}}}
+        data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(parent["default_parameters_dataset_mfid"], "0t" + "d" * 24)
 
     # ingestion-status
 
