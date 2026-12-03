@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}B30 XRD-120 Upload{% endblock %}
+
+{% block content %}
+<h1>B30 - XRD-120 (Rigaku SmartLab) Upload and Logbook</h1>
+
+<div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
+  <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-recent" onclick="switchTab('tab-recent')">Logbook</button>
+</div>
+
+<!-- TAB 1: Upload -->
+<div id="tab-entry" class="tab-panel" data-ingestor="{{ ingestor }}">
+
+    <section class="section" id="section-login">
+        <h2>User Login</h2>
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+            <div class="form-group" style="flex:2 1 260px; margin-bottom:0;">
+                <label>Email or username</label>
+                <form class="input-row" onsubmit="loginUser(event)">
+                    <input type="text" id="email" placeholder="user-email@lbl.gov or username" autocomplete="username">
+                    <button type="submit" class="btn btn-primary">Login</button>
+                </form>
+            </div>
+            <div class="form-group" style="flex:1 1 180px; margin-bottom:0;">
+                <label>User</label>
+                <input type="text" id="username" readonly>
+            </div>
+            <div class="form-group" style="flex:1 1 180px; margin-bottom:0;">
+                <label>Project</label>
+                <select id="project" onchange="setProject()"></select>
+            </div>
+            <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
+        </div>
+    </section>
+
+    <section class="section" id="section-folder">
+        <h2>Scans</h2>
+        <div class="form-group">
+            <label for="xrd-folder">Folder with Rigaku SmartLab scans (.ras)</label>
+            <input type="file" id="xrd-folder" webkitdirectory directory multiple onchange="xrdFolderSelected(this.files)">
+            <p class="help-text">Every .ras file in the folder (including subfolders) becomes its own dataset,
+                linked to the sample chosen in its row. Other files are ignored. The 2θ / intensity (cps)
+                table is extracted into a child dataset after upload.</p>
+        </div>
+        <p id="xrd-folder-status" class="help-text"></p>
+
+        <!-- No overflow scrolling here: it would clip the sample autofill dropdown, and the
+             columns wrap so the Hub link under each file name stays in view. -->
+        <div id="xrd-table-wrap" class="hidden">
+            <table id="xrd-table" class="preview-table" style="width:100%;">
+                <thead>
+                    <tr>
+                        <th style="width:2.5em;"><input type="checkbox" id="xrd-include-all" checked onchange="xrdToggleAll(this.checked)" title="Include all"></th>
+                        <th>File</th>
+                        <th>Scan start</th>
+                        <th>Axis</th>
+                        <th>Range (°)</th>
+                        <th>Optics</th>
+                        <th style="min-width:260px;">Sample (type to search, or barcode)</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody id="xrd-table-body"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="section" id="section-comment">
+        <div class="form-group">
+            <label for="xrd-comment">Comment (applies to every dataset in this upload)</label>
+            <input type="text" id="xrd-comment" placeholder="Optional comment">
+        </div>
+    </section>
+
+    <section class="section" id="section-upload">
+        <div class="button-row">
+            <button class="btn btn-primary" id="xrd-upload-btn" onclick="xrdUpload()" disabled>Upload</button>
+            <span id="xrd-upload-summary" class="info-text"></span>
+        </div>
+        <div id="upload-progress" class="info-text" style="margin-top:6px;"></div>
+    </section>
+</div>
+
+<!-- TAB 2: Logbook -->
+<div id="tab-recent" class="tab-panel hidden">
+  <section class="section">
+    <h2>Logbook of Recent XRD-120 Datasets</h2>
+    <div class="button-row" style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
+        <label for="recent-limit" style="white-space: nowrap;"><strong>Max. entries:</strong></label>
+        <select id="recent-limit">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="250">250</option>
+            <option value="500">500</option>
+            <option value="1000">1000</option>
+        </select>
+        <button class="btn btn-primary" type="button" id="recent-fetch-btn" onclick="fetchRecentDatasets()">Refresh</button>
+        <button class="btn" type="button" id="recent-export-btn" onclick="exportRecentDatasets()">Export</button>
+        <span id="recent-loading" class="info-text hidden">Loading…</span>
+    </div>
+
+    <div style="overflow:auto; margin-top:10px;">
+      <table id="recent-table" class="preview-table" style="table-layout: fixed; width: 100%;">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>User</th>
+            <th>Sample</th>
+            <th>File</th>
+            <th>Scan Axis</th>
+            <th>Range (°)</th>
+            <th>Optics</th>
+            <th>Operator</th>
+            <th>Comment</th>
+          </tr>
+        </thead>
+        <tbody id="recent-table-body">
+          <tr><td colspan="9">Click Refresh to load datasets.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+{{ vite_entry('upload') }}
+{{ vite_entry('xrd120') }}
+<script src="{{ url_for('static', filename='js/b30_xrd120.js') }}"></script>
+{% endblock %}
