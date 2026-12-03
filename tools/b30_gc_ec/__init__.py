@@ -150,12 +150,14 @@ def _existing_ec_child(gc_dsid: str, ec_filename: str, project_id: str) -> str |
 
 
 def _file_state(dsid: str, filename: str, sha256: str) -> dict:
-    """Whether the dataset already holds filename with this content: stored, changed or new."""
+    """Whether the dataset already holds filename with this content (stored, changed or new),
+    and for a held file its newest ingestion request, so an interrupted ingestion is retried."""
     for rec in cruc_client.datasets.list_files(dsid) or []:
         if rec.get("filename") == filename:
             same = (rec.get("sha256_hash") or "").lower() == sha256.lower()
-            return {"state": "stored" if same else "changed",
-                    "file_mfid": rec.get("mfid") or rec.get("unique_id"), "etag": rec.get("etag")}
+            file_mfid = rec.get("mfid") or rec.get("unique_id")
+            return {"state": "stored" if same else "changed", "file_mfid": file_mfid, "etag": rec.get("etag"),
+                    "ingestion": _ingestion_summary(_latest_ingestion_requests(dsid).get(file_mfid), rec)}
     return {"state": "new"}
 
 

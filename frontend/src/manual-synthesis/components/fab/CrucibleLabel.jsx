@@ -11,7 +11,10 @@ const CrucibleLabel = ({ units }) => {
 
   useEffect(() => {
     listPrinters()
-      .then((res) => setPrinters(res.printers))
+      .then((res) => {
+        setPrinters(res.printers);
+        if (res.printing_disabled) setMessage({ ok: false, text: res.message });
+      })
       .catch(() => setMessage({ ok: false, text: 'Could not load printers' }));
   }, []);
 

@@ -130,7 +130,23 @@ class B30GcEcTests(unittest.TestCase):
         ])
         self.assertEqual(self.preview_with_ec(gc_dsid), {
             "dsid": ec_dsid, "reused_dataset": True,
-            "file": {"state": "changed", "file_mfid": "F" * 26, "etag": "etag-1"},
+            "file": {"state": "changed", "file_mfid": "F" * 26, "etag": "etag-1", "ingestion": None},
+        })
+
+    def test_prepare_preview_reports_whether_a_stored_mpt_was_ingested(self):
+        # A stored .mpt whose ingestion request failed outright has no request: the page asks again.
+        stored = {"mfid": "F" * 26, "filename": "run_CA.mpt", "sha256_hash": "e" * 64, "etag": "etag-1"}
+        gc_dsid, ec_dsid = self.interrupted_set([stored])
+        self.assertEqual(self.preview_with_ec(gc_dsid)["file"],
+                         {"state": "stored", "file_mfid": "F" * 26, "etag": "etag-1", "ingestion": None})
+
+        self.store["ingestion_requests"][ec_dsid] = [
+            {"id": 7, "file_mfid": "F" * 26, "status": "complete", "ingestion_class": "BiologicMptIngestor",
+             "time_created": "t7"},
+        ]
+        self.assertEqual(self.preview_with_ec(gc_dsid)["file"]["ingestion"], {
+            "request_id": 7, "status": "complete", "ingestion_class": "BiologicMptIngestor",
+            "time_created": "t7", "current": True,
         })
 
     def test_prepare_preview_does_not_reuse_an_ec_child_holding_another_file(self):
@@ -558,6 +574,33 @@ class B30GcEcTests(unittest.TestCase):
         gcec._api_version_cache.clear()
 
     # sample tabs, slots and default parameters
+
+    def test_entry_tab_puts_the_upload_next_to_the_samples(self):
+        from html.parser import HTMLParser
+
+        class Ancestry(HTMLParser):
+            void = {"input", "br", "img", "meta", "link", "hr"}
+
+            def __init__(self):
+                super().__init__()
+                self.stack, self.found = [], {}
+
+            def handle_starttag(self, tag, attrs):
+                if tag in self.void:
+                    return
+                attrs = dict(attrs)
+                self.stack.append((tag, attrs.get("id"), attrs.get("class") or ""))
+                if attrs.get("id") in ("section-materials", "section-files"):
+                    self.found[attrs["id"]] = [cls for _, _, cls in self.stack[:-1]]
+
+            def handle_endtag(self, tag):
+                if tag not in self.void and self.stack:
+                    self.stack.pop()
+
+        parser = Ancestry()
+        parser.feed(self.client.get("/b30-gc-ec/").get_data(as_text=True))
+        self.assertEqual(parser.found["section-materials"][-2:], ["two-column", "left-panel"])
+        self.assertEqual(parser.found["section-files"][-2:], ["two-column", "right-panel"])
 
     def test_page_has_sample_tabs_and_slots_but_no_logbook_or_primary_sample(self):
         html = self.client.get("/b30-gc-ec/").get_data(as_text=True)

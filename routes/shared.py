@@ -201,15 +201,36 @@ class PrinterTimeoutError(RuntimeError):
     """Raised when a print job gets no result within the server's wait window."""
 
 
+PRINTING_DISABLED_MESSAGE = "Label printing is not enabled on this Crucible server."
+
+
+class PrintingDisabledError(RuntimeError):
+    """Raised when crucible-api has printing switched off (e.g. staging)."""
+
+    def __init__(self, message=PRINTING_DISABLED_MESSAGE):
+        super().__init__(message)
+
+
+def printing_disabled(exc) -> bool:
+    """Whether a crucible-api error is its 501 feature_disabled answer for printing."""
+    text = str(exc)
+    return "feature_disabled" in text and "printing" in text
+
+
 def publish_barcode(printer, mfid, name=""):
     """Send one label job to a Crucible label printer via crucible-api.
 
     Raises PrinterTimeoutError if the printer didn't confirm within the
-    server's wait window (likely offline), or RuntimeError if it explicitly
-    reported failure.
+    server's wait window (likely offline), PrintingDisabledError if the server
+    has printing switched off, or RuntimeError if it explicitly reported failure.
     """
     printer_id = resolve_printer(printer)
-    result = cruc_client.print.barcode(printer_id=printer_id, mfid=mfid, name=name)
+    try:
+        result = cruc_client.print.barcode(printer_id=printer_id, mfid=mfid, name=name)
+    except Exception as e:
+        if printing_disabled(e):
+            raise PrintingDisabledError() from e
+        raise
     if result.get("status") == "ok":
         return result
     detail = result.get("detail") or f"Printer reported status={result.get('status')}"

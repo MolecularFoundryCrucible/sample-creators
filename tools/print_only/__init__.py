@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, request, jsonify, session, render_template, current_app
 
 from config import PRINT_CONFIG
-from routes.crucible_api import list_printers
+from routes.crucible_api import printers_response
 from routes.shared import cruc_client, publish_barcode, resolve_printer, PrinterTimeoutError
 
 print_bp = Blueprint("print", __name__)
@@ -74,11 +74,9 @@ def printers():
     # Not project- or user-scoped (just which printers crucible-api has heard a heartbeat
     # from), so unlike the rest of this blueprint this doesn't require being logged in.
     try:
-        printers = list_printers()
+        return jsonify(printers_response())
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
-    return jsonify({"printers": printers})
 
 
 @print_bp.route("/api/search", methods=["POST"])
