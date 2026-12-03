@@ -22,6 +22,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
             ("b30_sem", 120, "b30"),
             ("b30_raman", 130, "b30"),
             ("b30_xps", 132, "b30"),
+            ("b30_xrd120", 133, "b30"),
             ("b30_gc_ec", 135, "b30"),
             ("electrolyte", 140, "b30"),
             ("schema_forms", 150, "b30"),
@@ -47,7 +48,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
             list(reg.TOOL_MODULES.keys()),
             [
                 "giwaxs", "rga", "b30_sputter", "b30_ebeam", "b30_sem",
-                "b30_raman", "b30_xps", "b30_gc_ec", "electrolyte", "schema_forms",
+                "b30_raman", "b30_xps", "b30_xrd120", "b30_gc_ec", "electrolyte", "schema_forms",
                 "print_only", "synthesis", "nirvana", "spinbot_spinrun",
                 "spinbot_photobox", "inorganic_xrd", "insitu_pl",
                 "dfs_microscope", "fabrication", "hip_microscope", "tem_sessions",
@@ -60,6 +61,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
                 "b30_sem": "0tkadnh6g9zys00089c7g5ycmg",
                 "b30_raman": "0tqp46b2ess53000qg1b1t4scm",
                 "b30_xps": "0tqx1eq8b5t8h000y3zm23mwmw",
+                "b30_xrd120": "06h38vfn59v4s5xnr67ay6hadg",
                 "b30_gc_ec": "0tmfg17radzgf000w544pxmwer",
                 "insitu_pl": "0t0nah22xxxjd000gy940mm9d8",
                 "dfs_microscope": "0tmz428dmnrf3000128mhfcmdg",
@@ -82,6 +84,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
             {
                 "b30_raman": "HoribaNgsIngestor",
                 "b30_xps": "KratosXpsIngestor",
+                "b30_xrd120": "RigakuSmartLab120Ingestor",
                 "insitu_pl": "InSituPlIngestor",
                 "dfs_microscope": "SingleSpecScopeFoundryH5Ingestor",
                 "hip_microscope": "SingleSpecScopeFoundryH5Ingestor",
