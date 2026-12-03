@@ -1151,6 +1151,18 @@ async function executeConfirmAndUpload(opts) {
             }));
         }
 
+        // A stored EC file whose ingestion never ran (e.g. the request failed) is requested again;
+        // one that is running or has finished is left alone, as for the GC files.
+        const ecIngestion = ecFile?.ingestion;
+        if (mptStored && ecFile?.file_mfid && !(ecIngestion && ecIngestion.current)) {
+            try {
+                await upload.requestIngestion({ datasetMfid: ecMfid, fileMfid: ecFile.file_mfid, ingestionClass: GC_INGESTORS.mpt });
+                notes.push(`${mpt.name}: ingestion requested again (it had not run).`);
+            } catch (e) {
+                failures.push(`${mpt.name} (ingestion request): ${e.message}`);
+            }
+        }
+
         // 3. Ingestion, in order, from Crucible's current state of the dataset.
         progressCtrl.update({ label: 'Starting ingestion', detail: 'Reading the ingestion state from Crucible...' });
         const ingestion = await runSetIngestion(set, gcMfid, progressCtrl);
