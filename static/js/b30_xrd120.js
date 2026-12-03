@@ -424,6 +424,7 @@ async function doXrdUpload(rows) {
             const row = rows[res.row];
             if (!row) continue;
             if (!res.ok) {
+                row.outcome = 'failed';
                 setRowStatus(row, res.error || 'Dataset could not be created', 'error');
                 continue;
             }
@@ -431,7 +432,8 @@ async function doXrdUpload(rows) {
             row.hubUrl = res.hub_url || hubDatasetUrl(res.dataset_mfid);
             if (res.file_present) {
                 row.done = true;
-                setRowStatus(row, 'Already uploaded', 'done');
+                row.outcome = 'skipped';
+                setRowStatus(row, 'Already in Crucible (skipped)', 'done');
             } else {
                 setRowStatus(row, res.reused ? 'Queued (existing dataset)' : 'Queued', '');
                 queue.push(row);
@@ -460,12 +462,15 @@ async function doXrdUpload(rows) {
                     },
                 });
                 if (!result.ok) {
+                    row.outcome = 'failed';
                     setRowStatus(row, `Upload failed: ${result.error}`, 'error');
                 } else if (result.ingestionError) {
                     row.done = true;
+                    row.outcome = 'uploaded';
                     setRowStatus(row, `Uploaded; ingestion not requested: ${result.ingestionError}`, 'error');
                 } else {
                     row.done = true;
+                    row.outcome = 'uploaded';
                     sent.set(row, row.file.size);
                     setRowStatus(row, 'Uploaded', 'done');
                 }
@@ -473,9 +478,9 @@ async function doXrdUpload(rows) {
         };
         await Promise.all(Array.from({ length: Math.min(XRD_UPLOAD_WORKERS, queue.length) }, worker));
 
-        const ok = rows.filter(r => r.done).length;
-        progress.update({ label: 'Upload finished', detail: `${ok} of ${rows.length} file(s)`, percent: 100, isDone: true });
-        showAlert(ok === rows.length ? 'success' : 'error', `${ok} of ${rows.length} file(s) uploaded`);
+        const { kind, label, message } = xrdUploadSummary(rows);
+        progress.update({ label, detail: message, percent: 100, isDone: true });
+        showAlert(kind, message, { durationMs: 10000 });
     } catch (e) {
         showAlert('error', `Upload failed: ${e.message}`);
         if (progressEl) progressEl.innerHTML = '';
@@ -484,6 +489,34 @@ async function doXrdUpload(rows) {
         xrdBusy = false;
         renderXrdTable();
     }
+}
+
+// Final message that says what actually happened: new uploads, files that were already in
+// Crucible (same checksum, so skipped), and failures.
+function xrdUploadSummary(rows) {
+    const n = (outcome) => rows.filter(r => r.outcome === outcome).length;
+    const uploaded = n('uploaded');
+    const skipped = n('skipped');
+    const failed = rows.length - uploaded - skipped;
+    const files = (k) => `${k} file${k === 1 ? '' : 's'}`;
+
+    if (!failed && !skipped) {
+        return { kind: 'success', label: 'Upload finished', message: `${files(uploaded)} uploaded.` };
+    }
+    if (!failed && !uploaded) {
+        return {
+            kind: 'info', label: 'Nothing new to upload',
+            message: skipped === 1
+                ? 'This file already existed in Crucible; nothing was uploaded again.'
+                : `All ${files(skipped)} already existed in Crucible; nothing was uploaded again.`,
+        };
+    }
+    const parts = [];
+    if (skipped) parts.push(`${files(skipped)} already existed in Crucible and ${skipped === 1 ? 'was' : 'were'} skipped`);
+    if (uploaded) parts.push(`${files(uploaded)} uploaded`);
+    if (failed) parts.push(`${files(failed)} failed (see the Status column)`);
+    const message = parts.join('; ').replace(/^./, c => c.toUpperCase()) + '.';
+    return { kind: failed ? 'error' : 'success', label: failed ? 'Upload finished with errors' : 'Upload finished', message };
 }
 
 // ========== Logbook ==========
