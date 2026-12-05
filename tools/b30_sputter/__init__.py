@@ -32,7 +32,7 @@ BLUEPRINT_NAME_PREFIX = "b30_sputter_"
 LOGBOOK_COLS = [
     "Date", "User", "Gas", "Press. (mTorr)", "Temp. (°C)", "Target", "Source",
     "Power (W)", "DCV (V)", "Indiv. rates (Å/s)", "Tot. rate (Å/s)",
-    "Time (s)", "Thickness (nm)", "Comment",
+    "Time (s)", "Thickness (nm)", "Purpose", "Comment",
 ]
 
 # Cache settings
@@ -245,6 +245,32 @@ def _canonical_reactive_gas(sci: dict) -> str:
 
     return " + ".join(parts)
 
+# Settings a logbook run can copy back into the entry form. DC voltages and the comment belong
+# to one run, and rates come from the current calibration, so none of those are copied.
+LOADABLE_KEYS = (
+    "01_co_deposition_enabled", "02_second_gas_enabled",
+    "03_gas1", "04_gas1_pc", "05_gas2", "06_gas2_pc",
+    "07_pressure_mTorr", "08_substrates_temperature_C",
+    "09_target_material", "10_power_source", "11_power_W",
+    "13_target_material_2", "14_power_source_2", "15_power_W_2",
+    "20_layer_thickness_nm", "21_deposition_time_s", "23_deposition_purpose",
+)
+
+def _form_values(sci):
+    """A run's saved settings keyed by form field, accepting older unnumbered key names."""
+    by_name = {k.lower(): v for k, v in sci.items()}
+    values = {}
+    for key in LOADABLE_KEYS:
+        value = clean(pick(sci, key, default="")) or clean(by_name.get(key[3:].lower()))
+        if value:
+            values[key] = value
+    # Runs without the toggles still show their second gas or target.
+    if "05_gas2" in values:
+        values["02_second_gas_enabled"] = "true"
+    if "13_target_material_2" in values:
+        values["01_co_deposition_enabled"] = "true"
+    return values
+
 def _dataset_to_row(details):
     sci = details.get("scientific_metadata") or {}
     dt = parse_ts(details.get("timestamp"))
@@ -286,7 +312,9 @@ def _dataset_to_row(details):
         "Tot. rate (Å/s)": fmt_num(pick(sci, "19_rate_A_s", "rate_A_s", default=""), 2),
         "Time (s)": pick(sci, "21_deposition_time_s", "deposition_time_s", default=""),
         "Thickness (nm)": pick(sci, "20_layer_thickness_nm", "layer_thickness_nm", default=""),
+        "Purpose": pick(sci, "23_deposition_purpose", default=""),
         "Comment": pick(sci, "22_comment", "comment", default=""),
+        "_form": _form_values(sci),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
         "_timestamp": details.get("timestamp") or "",
     }
@@ -504,6 +532,8 @@ def recent_datasets():
             out = dict(row)
             out.pop("_target_1", None)
             out.pop("_target_2", None)
+            if not _tool().get("logbook_load"):
+                out.pop("_form", None)
             rows.append(out)
             if len(rows) >= limit:
                 break

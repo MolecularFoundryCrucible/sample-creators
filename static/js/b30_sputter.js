@@ -23,6 +23,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     initDepositionRateAutofill();
     initDepositionTimeAutocalc();
 
+    // Editing any field by hand ends the carry-over of a loaded run's deposition time.
+    document.getElementById('dataset-grid').addEventListener('input', (e) => {
+        if (e.isTrusted) loadedRunTime = '';
+    }, true);
+
     // Allow barcode field to trigger lookup on Enter
     document.getElementById('sample_barcode').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') lookupSample();
@@ -289,7 +294,8 @@ function initDepositionTimeAutocalc() {
         const thicknessNm = parseFloat(thicknessEl.value);
 
         if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(thicknessNm) || thicknessNm < 0) {
-            timeEl.value = '';
+            // A loaded run with no thickness keeps the time it was run for.
+            timeEl.value = Number.isFinite(thicknessNm) ? '' : loadedRunTime;
             refreshTimerFromDepositionTimeIfIdle();
             return;
         }
@@ -582,6 +588,7 @@ function resetForm() {
 
 function resetDatasetForm(clearSamples, { silent = false } = {}) {
     setDatasetSaved(null, null);
+    loadedRunTime = '';
 
     // Restore every value first, then notify — the co-deposition and rate-lookup handlers
     // read sibling fields, so they need to see the fully reset form.
@@ -647,7 +654,7 @@ function buildDatasetPreview(sampleNames, payload) {
 const SPUTTER_LOGBOOK_COLS = [
   "Date", "User", "Gas", "Press. (mTorr)", "Temp. (\u00b0C)", "Target", "Source",
   "Power (W)", "DCV (V)", "Indiv. rates (\u00c5/s)", "Tot. rate (\u00c5/s)", "Time (s)",
-  "Thickness (nm)", "Comment"
+  "Thickness (nm)", "Purpose", "Comment"
 ];
 
 function logbookParams() {
@@ -665,7 +672,7 @@ async function fetchRecentDatasets() {
   try {
     const qs = new URLSearchParams(params).toString();
     const res = await depApi(`/api/recent-datasets?${qs}`);
-    renderLogbookRows(SPUTTER_LOGBOOK_COLS, res.rows || []);
+    renderLogbookRows(SPUTTER_LOGBOOK_COLS, res.rows || [], LOGBOOK_LOAD_ENABLED ? loadRunIntoForm : null);
     if (params.target === 'All') {
       updateTargetOptionsFromRows(res.rows || [], true);
     }
@@ -682,6 +689,59 @@ function exportRecentDatasets() {
     logbookParams(),
     'b30_sputter_recent_datasets.csv'
   );
+}
+
+// ========== Load a logbook run into the entry form ==========
+
+// Deposition time of a loaded run, used only while the form has no thickness to compute it from.
+let loadedRunTime = '';
+
+// Starts a new, unsaved entry from a logbook row. Samples are left as they are.
+function loadRunIntoForm(row) {
+    const saved = row._form || {};
+    resetDatasetForm(false, { silent: true });
+    loadedRunTime = saved['21_deposition_time_s'] || '';
+
+    const fields = {};
+    document.querySelectorAll('#dataset-grid [data-key]').forEach(el => fields[el.dataset.key] = el);
+    const notify = el => {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    // Toggles first: switching one off clears the fields it controls.
+    const toggles = ['01_co_deposition_enabled', '02_second_gas_enabled'];
+    toggles.forEach(key => {
+        if (!fields[key]) return;
+        fields[key].checked = saved[key] === 'true';
+        notify(fields[key]);
+    });
+
+    // Fields the run did not record are blanked rather than left at the form's defaults.
+    const copied = [
+        '03_gas1', '04_gas1_pc', '05_gas2', '06_gas2_pc', '07_pressure_mTorr',
+        '08_substrates_temperature_C', '09_target_material', '10_power_source', '11_power_W',
+        '13_target_material_2', '14_power_source_2', '15_power_W_2',
+        '20_layer_thickness_nm', '23_deposition_purpose',
+    ];
+    const skipped = [];
+    copied.forEach(key => {
+        const el = fields[key];
+        if (!el) return;
+        const value = saved[key] || '';
+        el.value = value;
+        if (el.value === '' && value !== '') {
+            const label = el.closest('.form-group')?.querySelector('label')?.textContent || key;
+            skipped.push(`${label} (${value})`);
+        }
+    });
+    // Notify only once everything is set, so the rate lookup sees the whole run.
+    copied.forEach(key => { if (fields[key]) notify(fields[key]); });
+
+    switchTab('tab-entry');
+    showAlert(skipped.length ? 'error' : 'success', skipped.length
+        ? `Loaded the ${row.Date} run, but these could not be filled in: ${skipped.join(', ')}`
+        : `Loaded settings from the ${row.Date} run`);
 }
 
 // ========== Helpers ==========
