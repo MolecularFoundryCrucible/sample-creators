@@ -90,7 +90,7 @@ SPUTTER_DATASET_FIELDS = [
         {"key": "20_layer_thickness_nm", "label": "Layer Thickness (nm)",      "type": "number"},
         {"key": "21_deposition_time_s",        "label": "Deposition time (s)",             "type": "number"},
         {"key": "23_deposition_purpose", "label": "Deposition purpose", "type": "select", "options": ["", "Target cleaning", "Sample cleaning", "Adhesion layer", "Catalyst layer", "Contact layer"]},
-        {"key": "22_comment",          "label": "Comment",               "type": "text"},  
+        {"key": "22_comment",          "label": "Comment",               "type": "text"},
 ]
 
 # One entry per sputter tool. Each tool gets its own page, session, rate-index cache and
@@ -148,7 +148,7 @@ B30_EBEAM_CONFIG = {
         {"key": "03_rate_A_s",                  "label": "Deposition rate (Å/s)",      "type": "number"},
         {"key": "04_base_pressure_mTorr",       "label": "Base pressure (mTorr)",      "type": "number"},
         {"key": "05_deposition_pressure_mTorr", "label": "Deposition pressure (mTorr)", "type": "number"},
-        {"key": "layer_thickness_nm",           "label": "Layer Thickness (nm)",       "type": "number"},
+        {"key": "07_layer_thickness_nm",        "label": "Layer Thickness (nm)",       "type": "number"},
         {"key": "06_comment",                   "label": "Comment",                    "type": "text"},
     ],
 }

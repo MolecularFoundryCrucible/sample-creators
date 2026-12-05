@@ -58,7 +58,7 @@ def _dataset_to_row(details):
         "Rate (Å/s)": fmt_num(sci.get("03_rate_A_s"), 2),
         "Base press. (mTorr)": clean(sci.get("04_base_pressure_mTorr")),
         "Dep. press. (mTorr)": clean(sci.get("05_deposition_pressure_mTorr")),
-        "Thickness (nm)": clean(sci.get("layer_thickness_nm")),
+        "Thickness (nm)": clean(pick(sci, "07_layer_thickness_nm", "layer_thickness_nm", default="")),
         "Comment": clean(sci.get("06_comment")),
         "_target_1": clean(sci.get("01_target_material")),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
