@@ -6,7 +6,7 @@
 
 const EBEAM_LOGBOOK_COLS = [
     "Date", "User", "Target", "Power (W)", "Rate (Å/s)",
-    "Base press. (mTorr)", "Dep. press. (mTorr)", "Comment",
+    "Base press. (mTorr)", "Dep. press. (mTorr)", "Thickness (nm)", "Comment",
 ];
 
 document.addEventListener('DOMContentLoaded', async () => {

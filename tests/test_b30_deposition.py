@@ -56,6 +56,7 @@ class B30EbeamEndToEndTests(unittest.TestCase):
                 "03_rate_A_s": "1.5",
                 "04_base_pressure_mTorr": "1e-6",
                 "05_deposition_pressure_mTorr": "2e-6",
+                "07_layer_thickness_nm": "50",
                 "06_comment": "gold layer",
             })
         self.assertEqual(up_au.status_code, 200, up_au.get_data(as_text=True))
@@ -78,6 +79,7 @@ class B30EbeamEndToEndTests(unittest.TestCase):
         recent_body = recent.get_json()
         self.assertEqual(recent_body["count"], 2)
         self.assertEqual([r["Target"] for r in recent_body["rows"]], ["Ti", "Au"])
+        self.assertEqual([r["Thickness (nm)"] for r in recent_body["rows"]], ["", "50"])
         for r in recent_body["rows"]:
             self.assertNotIn("_target_1", r)
 
@@ -97,7 +99,7 @@ class B30EbeamEndToEndTests(unittest.TestCase):
         self.assertEqual(
             parsed[0],
             ["Date", "User", "Target", "Power (W)", "Rate (Å/s)",
-             "Base press. (mTorr)", "Dep. press. (mTorr)", "Comment"],
+             "Base press. (mTorr)", "Dep. press. (mTorr)", "Thickness (nm)", "Comment"],
         )
         self.assertEqual([row[2] for row in parsed[1:]], ["Ti", "Au"])
         self.assertEqual(
@@ -262,6 +264,54 @@ class B30SputterEndToEndTests(unittest.TestCase):
         self.assertEqual(updated.status_code, 200, updated.get_data(as_text=True))
         self.assertIn((s2["unique_id"], ds_id), self.store["sample_datasets"])
         self.assertEqual(self.store["datasets"][ds_id]["scientific_metadata"]["11_power_W"], "125")
+
+    def test_form_values_copies_settings_and_reads_older_key_names(self):
+        values = b30_sputter._form_values({
+            "09_target_material": "Pt",
+            "11_power_W": 100,
+            "Gas2": "N2",                 # older, unnumbered key with different case
+            "target_material_2": "Ti",
+            "12_DC_voltage_V": 350,       # per-run values are not copied
+            "17_rate_A_s_1": 1.2,
+            "22_comment": "first run",
+            "23_deposition_purpose": "Adhesion layer",
+        })
+        self.assertEqual(values, {
+            "09_target_material": "Pt",
+            "11_power_W": "100",
+            "05_gas2": "N2",
+            "13_target_material_2": "Ti",
+            "23_deposition_purpose": "Adhesion layer",
+            "02_second_gas_enabled": "true",
+            "01_co_deposition_enabled": "true",
+        })
+
+    def test_logbook_rows_carry_purpose_and_form_only_where_loading_is_enabled(self):
+        sample = cruc_client.samples.create(Sample(
+            sample_name="SP-SUB-1", sample_type="thin film", project_id="proj-sputter"
+        ))
+        with self.client.session_transaction() as sess:
+            sess["b30_sputter_aja"] = {"run_samples": [sample]}
+        created = self.client.post("/b30-aja-sputter/api/create-dataset", json={
+            "09_target_material": "Cr", "11_power_W": "90", "23_deposition_purpose": "Target cleaning",
+        })
+        self.assertEqual(created.status_code, 200, created.get_data(as_text=True))
+
+        aja = self.client.get("/b30-aja-sputter/api/recent-datasets")
+        self.assertEqual(aja.status_code, 200, aja.get_data(as_text=True))
+        row = aja.get_json()["rows"][0]
+        self.assertEqual(row["Purpose"], "Target cleaning")
+        self.assertEqual(row["_form"]["09_target_material"], "Cr")
+
+        with patch.dict(SPUTTER_TOOLS["aja"], {"logbook_load": False}):
+            off = self.client.get("/b30-aja-sputter/api/recent-datasets")
+        self.assertNotIn("_form", off.get_json()["rows"][0])
+
+        csv_res = self.client.get("/b30-aja-sputter/api/recent-datasets/b30_sputter_recent_datasets.csv")
+        self.assertEqual(csv_res.status_code, 200, csv_res.get_data(as_text=True))
+        parsed = list(csv.reader(io.StringIO(csv_res.get_data().decode("utf-8-sig"))))
+        self.assertEqual(parsed[0], b30_sputter.LOGBOOK_COLS)
+        self.assertNotIn("_form", parsed[0])
 
 
 if __name__ == "__main__":

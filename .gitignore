@@ -13,6 +13,7 @@ data/
 log/
 .env
 .DS_Store
+.vscode/
 
 # Frontend build
 node_modules/

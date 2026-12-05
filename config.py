@@ -54,7 +54,7 @@ PRINT_CONFIG = {
 
 # B30 SPUTTER CONFIG (AJA + Lesker)
 TARGET_MATERIAL_OPTIONS = [
-    "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cu",
+    "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cr", "Cu",
     "CuAlO2", "Fe", "Ga2O3", "Gd", "Ge", "In", "Ir", "ITO", "Mn", "Nb", "Ni",
     "Ni75Mo25", "Ni85Mo15", "Pd", "Pt", "Ru", "Sb", "SiO2", "Sn", "SnO2",
     "SrTiO3", "Ta", "Ta2O5", "Ti", "V", "W", "Zn", "Zr", "Other"
@@ -89,6 +89,7 @@ SPUTTER_DATASET_FIELDS = [
         {"key": "19_rate_A_s", "label": "Deposition rate (Å/s)",      "type": "number"},
         {"key": "20_layer_thickness_nm", "label": "Layer Thickness (nm)",      "type": "number"},
         {"key": "21_deposition_time_s",        "label": "Deposition time (s)",             "type": "number"},
+        {"key": "23_deposition_purpose", "label": "Deposition purpose", "type": "select", "options": ["", "Target cleaning", "Sample cleaning", "Adhesion layer", "Catalyst layer", "Contact layer"]},
         {"key": "22_comment",          "label": "Comment",               "type": "text"},
 ]
 
@@ -106,6 +107,7 @@ SPUTTER_TOOLS = {
         "card_description": "Look up or create samples by barcode and upload AJA sputtering deposition parameters to Crucible.",
         "instrument_mfid": "0tfn1vtxesrdn000waaft9ntrg",  # b30 - aja sputter tool (prod MFID)
         "calibration_sample_id": "0tgfny1b35rwd000x35nr7a9d8",
+        "logbook_load": True,  # "Load" button that copies a logbook run into the entry form
         "printer_name": "crucible-printer/b30-113",
         "dataset_type": "Sputtering Parameters",
         "measurement": "Sputtering",
@@ -146,6 +148,7 @@ B30_EBEAM_CONFIG = {
         {"key": "03_rate_A_s",                  "label": "Deposition rate (Å/s)",      "type": "number"},
         {"key": "04_base_pressure_mTorr",       "label": "Base pressure (mTorr)",      "type": "number"},
         {"key": "05_deposition_pressure_mTorr", "label": "Deposition pressure (mTorr)", "type": "number"},
+        {"key": "07_layer_thickness_nm",        "label": "Layer Thickness (nm)",       "type": "number"},
         {"key": "06_comment",                   "label": "Comment",                    "type": "text"},
     ],
 }
