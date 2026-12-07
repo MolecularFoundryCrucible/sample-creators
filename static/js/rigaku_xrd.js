@@ -1,12 +1,26 @@
-// B30 XRD-120: upload a folder of Rigaku SmartLab .ras scans, one dataset per file, each
-// linked to the sample chosen in its row. The .ras header reader and SHA-256 come from
-// window.Xrd120 (frontend/src/xrd120), direct-to-storage uploads from window.CrucibleUpload.
+// Rigaku SmartLab folder uploads (B30 XRD-120 .ras, Inorganic XRD .rasx): one dataset per scan,
+// each linked to the sample chosen in its row. On .rasx pages a 2D detector image recorded with
+// a scan (same start time) is uploaded into that scan's dataset. The header readers and SHA-256
+// come from window.RigakuXrd (frontend/src/rigaku_xrd), direct-to-storage uploads from
+// window.CrucibleUpload. Page settings are data-* attributes on #tab-entry.
 
-const XRD_API = (path) => `/b30-xrd120/api/${path}`;
+function xrdPageConfig() {
+    const d = document.getElementById('tab-entry')?.dataset || {};
+    return {
+        apiBase: d.apiBase || '/b30-xrd120',
+        extension: d.extension || '.ras',
+        images: d.images === 'true',
+        csv: d.csv || 'b30_xrd120_recent_datasets.csv',
+        ingestor: d.ingestor || 'RigakuSmartLab120Ingestor',
+    };
+}
+
+const XRD_API = (path) => `${xrdPageConfig().apiBase}/api/${path}`;
 const XRD_UPLOAD_WORKERS = 2;
 
-// One entry per .ras file: { file, relativePath, summary, include, sample, status, statusKind,
-// datasetMfid, hubUrl, done }
+// One entry per scan file: { file, relativePath, summary, imageFile, imageRelativePath, include,
+// sample, status, statusKind, datasetMfid, hubUrl, done }. Images that matched no scan get a
+// row too (summary null), so the user sees they were not uploaded.
 let xrdRows = [];
 let xrdBusy = false;
 
@@ -22,41 +36,72 @@ registerLogoutReset(() => {
 });
 
 function xrdIngestor() {
-    return document.getElementById('tab-entry')?.dataset.ingestor || 'RigakuSmartLab120Ingestor';
+    return xrdPageConfig().ingestor;
 }
 
 // ========== Folder selection ==========
 
 async function xrdFolderSelected(fileList) {
     const statusEl = document.getElementById('xrd-folder-status');
-    if (!window.Xrd120) {
-        showAlert('error', 'The XRD-120 module did not load. Reload the page and try again.');
+    if (!window.RigakuXrd) {
+        showAlert('error', 'The XRD module did not load. Reload the page and try again.');
         return;
     }
-    const { ras, ignored } = window.Xrd120.listRasFiles(fileList || []);
+    const { extension, images } = xrdPageConfig();
+    const { ras, ignored } = window.RigakuXrd.listRasFiles(fileList || [], extension);
     xrdRows = ras.map(({ file, relativePath }) => ({
-        file, relativePath, summary: null, include: true, sample: null,
+        file, relativePath, summary: null, imageFile: null, imageRelativePath: '', include: true, sample: null,
         status: 'Reading…', statusKind: '', datasetMfid: '', hubUrl: '', done: false,
     }));
+    const ignoredNote = ignored.length ? `${ignored.length} other file(s) ignored` : '';
     statusEl.textContent = ras.length
-        ? `${ras.length} .ras file(s) found${ignored.length ? `, ${ignored.length} other file(s) ignored` : ''}.`
-        : `No .ras files in this folder${ignored.length ? ` (${ignored.length} other file(s) ignored)` : ''}.`;
+        ? `${ras.length} ${extension} file(s) found${ignoredNote ? `, ${ignoredNote}` : ''}.`
+        : `No ${extension} files in this folder${ignoredNote ? ` (${ignoredNote})` : ''}.`;
     renderXrdTable();
 
-    await Promise.all(xrdRows.map(async (row) => {
+    const read = extension === '.rasx' ? window.RigakuXrd.readRasxSummary : window.RigakuXrd.readRasSummary;
+    const summaries = await Promise.all(xrdRows.map(async (row) => {
         try {
-            row.summary = await window.Xrd120.readRasSummary(row.file);
-            if (row.summary) {
-                setRowStatus(row, '', '');
-            } else {
-                row.include = false;
-                setRowStatus(row, 'Not a readable .ras file', 'error');
-            }
+            return { summary: await read(row.file) };
         } catch (e) {
-            row.include = false;
-            setRowStatus(row, `Could not read: ${e.message}`, 'error');
+            return { error: e.message };
         }
     }));
+
+    // .rasx: a 2D detector image travels with the scan it was recorded with.
+    let pairing = null;
+    if (extension === '.rasx') pairing = window.RigakuXrd.pairRasxImages(summaries.map(r => r.summary || null));
+    const rows = [];
+    xrdRows.forEach((row, i) => {
+        const { summary, error } = summaries[i];
+        if (summary && summary.kind === 'image') return; // attached below, or listed as unpaired
+        row.summary = summary || null;
+        if (error) {
+            row.include = false;
+            row.status = `Could not read: ${error}`;
+            row.statusKind = 'error';
+        } else if (!summary) {
+            row.include = false;
+            row.status = `Not a readable ${extension} file`;
+            row.statusKind = 'error';
+        } else {
+            row.status = '';
+            const img = pairing && pairing.imageFor.get(i);
+            if (img !== undefined && images) {
+                row.imageFile = xrdRows[img].file;
+                row.imageRelativePath = xrdRows[img].relativePath;
+            }
+        }
+        rows.push(row);
+    });
+    for (const i of (pairing ? pairing.unpairedImages : [])) {
+        const row = xrdRows[i];
+        row.include = false;
+        row.status = '2D image with no matching scan in this folder; not uploaded';
+        row.statusKind = 'error';
+        rows.push(row);
+    }
+    xrdRows = rows;
     renderXrdTable();
 }
 
@@ -93,6 +138,7 @@ function buildRow(row, i) {
         <td><input type="checkbox" class="xrd-include" ${row.include ? 'checked' : ''} ${readable && !locked ? '' : 'disabled'}></td>
         <td class="xrd-file-cell" title="${escapeHtml(row.relativePath)}" style="overflow-wrap:anywhere;">
             <div>${escapeHtml(row.relativePath).replaceAll('/', '/<wbr>')}</div>
+            ${row.imageFile ? `<div class="info-text" title="${escapeHtml(row.imageRelativePath)}">+ 2D image: ${escapeHtml(row.imageFile.name)}</div>` : ''}
             <div class="xrd-hub-link" style="margin-top:4px;"></div>
         </td>
         <td style="white-space:nowrap;">${escapeHtml(fmtStart(s))}</td>
@@ -365,15 +411,15 @@ function xrdUpload() {
         updateUploadButton();
         return;
     }
-    const body = '<p>One dataset will be created per file, linked to the sample in its row:</p>'
+    const body = '<p>One dataset will be created per scan, linked to the sample in its row:</p>'
         + '<table class="preview-table"><thead><tr><th>File</th><th>Sample</th></tr></thead><tbody>'
-        + rows.map(r => `<tr><td>${escapeHtml(r.relativePath)}</td><td>${escapeHtml(r.sample.sample_name)}</td></tr>`).join('')
+        + rows.map(r => `<tr><td>${escapeHtml(r.relativePath)}${r.imageFile ? `<br><span class="info-text">+ 2D image ${escapeHtml(r.imageFile.name)}</span>` : ''}</td><td>${escapeHtml(r.sample.sample_name)}</td></tr>`).join('')
         + '</tbody></table>';
-    showModal('Confirm Upload', body, () => doXrdUpload(rows), `Upload ${rows.length} file(s)`);
+    showModal('Confirm Upload', body, () => doXrdUpload(rows), `Upload ${rows.length} scan(s)`);
 }
 
 async function doXrdUpload(rows) {
-    if (!window.CrucibleUpload || !window.Xrd120) {
+    if (!window.CrucibleUpload || !window.RigakuXrd) {
         showAlert('error', 'The upload module did not load. Reload the page and try again.');
         return;
     }
@@ -389,7 +435,7 @@ async function doXrdUpload(rows) {
         let hashed = 0;
         for (const row of rows) {
             setRowStatus(row, 'Checking…', '');
-            row.sha256 = await window.Xrd120.computeBlobSha256(row.file);
+            row.sha256 = await window.RigakuXrd.computeBlobSha256(row.file);
             hashed += row.file.size;
             progress.update({ label: 'Checking files', detail: row.relativePath, percent: (100 * hashed) / totalBytes });
         }
@@ -404,9 +450,10 @@ async function doXrdUpload(rows) {
                     row: k,
                     filename: r.file.name,
                     relative_path: r.relativePath,
+                    image_filename: r.imageFile ? r.imageFile.name : '',
                     sha256: r.sha256,
                     sample_unique_id: r.sample.unique_id,
-                    scan_start: r.summary.scanStart,
+                    scan_start: r.summary.scanStartUtc || r.summary.scanStart,
                 })),
             });
         } catch (e) {
@@ -417,7 +464,7 @@ async function doXrdUpload(rows) {
             throw e;
         }
 
-        // 3. Files, straight to storage, with ingestion requested for each .ras.
+        // 3. Files, straight to storage, with ingestion requested for each one.
         const results = created.results || [];
         const queue = [];
         for (const res of results) {
@@ -430,7 +477,11 @@ async function doXrdUpload(rows) {
             }
             row.datasetMfid = res.dataset_mfid;
             row.hubUrl = res.hub_url || hubDatasetUrl(res.dataset_mfid);
-            if (res.file_present) {
+            // Only what the dataset does not hold yet is sent (a scan, its image, or both).
+            row.toSend = [row.file];
+            if (res.file_present) row.toSend = [];
+            if (row.imageFile && !res.image_present) row.toSend.push(row.imageFile);
+            if (!row.toSend.length) {
                 row.done = true;
                 row.outcome = 'skipped';
                 setRowStatus(row, 'Already in Crucible (skipped)', 'done');
@@ -440,7 +491,8 @@ async function doXrdUpload(rows) {
             }
         }
 
-        const uploadTotal = queue.reduce((sum, r) => sum + r.file.size, 0) || 1;
+        const rowBytes = (r) => r.toSend.reduce((sum, f) => sum + f.size, 0);
+        const uploadTotal = queue.reduce((sum, r) => sum + rowBytes(r), 0) || 1;
         const sent = new Map();
         const report = (row) => {
             let done = 0;
@@ -452,27 +504,32 @@ async function doXrdUpload(rows) {
             while (next < queue.length) {
                 const row = queue[next++];
                 setRowStatus(row, 'Uploading…', '');
-                const [result] = await window.CrucibleUpload.uploadFiles({
+                const fileSent = new Map();
+                const results = await window.CrucibleUpload.uploadFiles({
                     datasetMfid: row.datasetMfid,
-                    files: [row.file],
+                    files: row.toSend,
                     ingestion: () => ({ requested: true, ingestionClass: xrdIngestor() }),
-                    onProgress: (_file, p) => {
-                        sent.set(row, Math.min(row.file.size, p.uploadedBytes || 0));
+                    onProgress: (file, p) => {
+                        fileSent.set(file, Math.min(file.size, p.uploadedBytes || 0));
+                        sent.set(row, [...fileSent.values()].reduce((a, b) => a + b, 0));
                         report(row);
                     },
                 });
-                if (!result.ok) {
+                const failed = results.filter(r => !r.ok);
+                const notIngested = results.filter(r => r.ok && r.ingestionError);
+                const label = (r) => (r.file && r.file.name) || r.name || 'file';
+                if (failed.length) {
                     row.outcome = 'failed';
-                    setRowStatus(row, `Upload failed: ${result.error}`, 'error');
-                } else if (result.ingestionError) {
+                    setRowStatus(row, failed.map(r => `Upload of ${label(r)} failed: ${r.error}`).join('; '), 'error');
+                } else if (notIngested.length) {
                     row.done = true;
                     row.outcome = 'uploaded';
-                    setRowStatus(row, `Uploaded; ingestion not requested: ${result.ingestionError}`, 'error');
+                    setRowStatus(row, `Uploaded; ingestion not requested: ${notIngested.map(r => r.ingestionError).join('; ')}`, 'error');
                 } else {
                     row.done = true;
                     row.outcome = 'uploaded';
-                    sent.set(row, row.file.size);
-                    setRowStatus(row, 'Uploaded', 'done');
+                    sent.set(row, rowBytes(row));
+                    setRowStatus(row, row.toSend.length > 1 ? 'Uploaded (scan + 2D image)' : 'Uploaded', 'done');
                 }
             }
         };
@@ -555,7 +612,7 @@ async function fetchRecentDatasets() {
 async function exportRecentDatasets() {
     try {
         const base = (typeof BASE_URL !== 'undefined' ? BASE_URL : '');
-        const res = await fetch(`${base}${XRD_API('recent-datasets/b30_xrd120_recent_datasets.csv')}?limit=${recentLimit()}`);
+        const res = await fetch(`${base}${XRD_API(`recent-datasets/${xrdPageConfig().csv}`)}?limit=${recentLimit()}`);
         if (!res.ok) {
             let msg = 'Export failed';
             try { msg = (await res.json()).error || msg; } catch {}
@@ -564,7 +621,7 @@ async function exportRecentDatasets() {
         const url = URL.createObjectURL(await res.blob());
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'b30_xrd120_recent_datasets.csv';
+        a.download = xrdPageConfig().csv;
         document.body.appendChild(a);
         a.click();
         a.remove();

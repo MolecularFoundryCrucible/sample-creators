@@ -88,7 +88,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
                 "insitu_pl": "InSituPlIngestor",
                 "dfs_microscope": "SingleSpecScopeFoundryH5Ingestor",
                 "hip_microscope": "SingleSpecScopeFoundryH5Ingestor",
-                "inorganic_xrd": "InorganicXRDIngestor",
+                "inorganic_xrd": "RigakuSmartLabRasxIngestor",
                 "spinbot_spinrun": "SpinbotSpinRunIngestor",
                 "nirvana": "NirvanaMultiPosLineScanIngestor",
             },
