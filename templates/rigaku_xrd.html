@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}B30 XRD-120 Upload{% endblock %}
+{% block title %}{{ page_title }}{% endblock %}
 
 {% block content %}
-<h1>B30 - XRD-120 (Rigaku SmartLab) Upload and Logbook</h1>
+<h1>{{ heading }}</h1>
 
 <div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
   <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
@@ -10,7 +10,8 @@
 </div>
 
 <!-- TAB 1: Upload -->
-<div id="tab-entry" class="tab-panel" data-ingestor="{{ ingestor }}">
+<div id="tab-entry" class="tab-panel" data-ingestor="{{ ingestor }}" data-api-base="{{ api_base }}"
+     data-extension="{{ extension }}" data-images="{{ 'true' if images else 'false' }}" data-csv="{{ csv_filename }}">
 
     <section class="section" id="section-login">
         <h2>User Login</h2>
@@ -37,11 +38,12 @@
     <section class="section" id="section-folder">
         <h2>Scans</h2>
         <div class="form-group">
-            <label for="xrd-folder">Folder with Rigaku SmartLab scans (.ras)</label>
+            <label for="xrd-folder">Folder with Rigaku SmartLab scans ({{ extension }})</label>
             <input type="file" id="xrd-folder" webkitdirectory directory multiple onchange="xrdFolderSelected(this.files)">
-            <p class="help-text">Every .ras file in the folder (including subfolders) becomes its own dataset,
-                linked to the sample chosen in its row. Other files are ignored. The 2θ / intensity (cps)
-                table is extracted into a child dataset after upload.</p>
+            <p class="help-text">Every {{ extension }} scan in the folder (including subfolders) becomes its own dataset,
+                linked to the sample chosen in its row.{% if images %} A 2D detector image recorded with a scan
+                (same start time) is uploaded into that scan's dataset.{% endif %} Other files are ignored.
+                The 2θ / intensity (cps) table is extracted into a child dataset after upload.</p>
         </div>
         <p id="xrd-folder-status" class="help-text"></p>
 
@@ -85,7 +87,7 @@
 <!-- TAB 2: Logbook -->
 <div id="tab-recent" class="tab-panel hidden">
   <section class="section">
-    <h2>Logbook of Recent XRD-120 Datasets</h2>
+    <h2>{{ logbook_heading }}</h2>
     <div class="button-row" style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
         <label for="recent-limit" style="white-space: nowrap;"><strong>Max. entries:</strong></label>
         <select id="recent-limit">
@@ -127,6 +129,6 @@
 
 {% block scripts %}
 {{ vite_entry('upload') }}
-{{ vite_entry('xrd120') }}
-<script src="{{ url_for('static', filename='js/b30_xrd120.js') }}"></script>
+{{ vite_entry('rigaku_xrd') }}
+<script src="{{ url_for('static', filename='js/rigaku_xrd.js') }}"></script>
 {% endblock %}

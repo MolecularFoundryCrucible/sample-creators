@@ -46,7 +46,7 @@ class Xrd120Tests(unittest.TestCase):
         self.assertIn('id="xrd-folder"', html)
         self.assertIn("webkitdirectory", html)
         self.assertIn('data-ingestor="RigakuSmartLab120Ingestor"', html)
-        self.assertIn("js/b30_xrd120.js", html)
+        self.assertIn("js/rigaku_xrd.js", html)
 
     def test_division_page_lists_tool(self):
         html = self.client.get("/division/b30").get_data(as_text=True)
@@ -189,7 +189,8 @@ class Xrd120Tests(unittest.TestCase):
         importlib.reload(xrd)
 
     def test_logbook_row(self):
-        row = xrd._dataset_to_row({
+        from routes.rigaku_xrd_common import dataset_to_row
+        row = dataset_to_row({
             "unique_id": "ds1",
             "timestamp": "2023-08-03T00:04:10+00:00",
             "owner_orcid": ORCID,

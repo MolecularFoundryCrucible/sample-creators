@@ -30,8 +30,6 @@ import type { H5EmbeddedInfo, NirvanaPosition } from "./h5_tools"
 import { readNgsFields } from "./horiba_ngs"
 import { readKalFields } from "./kratos_xps"
 import type { KalFormFields } from "./kratos_xps"
-import { parseXrdText, readXrdFile } from "./inorganic_xrd"
-import type { XrdSampleAssignment } from "./inorganic_xrd"
 import { computeBlobSha256 } from "./sha256"
 import {
   filesToSessionInputs,
@@ -69,8 +67,6 @@ export {
   HIDDEN_FIELDS,
   DATASET_FORM_FIELDS,
   DATASET_FORM_KEYS,
-  parseXrdText,
-  readXrdFile,
   decodeH5Attr,
   detectNirvanaIngestor,
   readNirvanaH5Positions,
@@ -89,7 +85,6 @@ export type {
   GcFileInput,
   GcSet,
   GcSetPlan,
-  XrdSampleAssignment,
   NirvanaPosition,
   H5EmbeddedInfo,
   KalFormFields,
@@ -118,8 +113,6 @@ const parserBundle = {
   applyDatasetFieldEdits,
   foldIntoPacket,
   isMissing,
-  parseXrdText,
-  readXrdFile,
   decodeH5Attr,
   detectNirvanaIngestor,
   readNirvanaH5Positions,

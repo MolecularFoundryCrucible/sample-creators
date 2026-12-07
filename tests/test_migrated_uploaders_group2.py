@@ -1,5 +1,5 @@
 """Unit tests for Group 2 migrated uploaders:
-- inorganic_xrd
+- inorganic_xrd (page only; its .rasx uploader is tested in test_inorganic_xrd.py)
 - spinbot_spinrun
 - spinbot_photobox
 - nirvana
@@ -43,142 +43,6 @@ class MigratedUploadersGroup2Tests(unittest.TestCase):
         for route in ("/inorganic-xrd/", "/spinbot-spinrun/", "/spinbot-photobox/", "/nirvana/"):
             res = self.client.get(route)
             self.assertEqual(res.status_code, 200, f"Failed GET {route}: {res.get_data(as_text=True)}")
-
-    # 2. inorganic_xrd tests
-    def test_inorganic_xrd_single_mode(self):
-        # Create a sample to link
-        sample_res = cruc_client.samples.create(
-            Sample(sample_name="TF_001", project_id=self.project_id, owner=self.orcid)
-        )
-        sample_uuid = sample_res["unique_id"]
-
-        res = self.client.post(
-            "/inorganic-xrd/api/create-uploads",
-            json={
-                "mode": "single",
-                "files": [
-                    {
-                        "filename": "sample_scan.txt",
-                        "sha256": "hash123",
-                        "sample_uuid": sample_uuid,
-                    }
-                ],
-                "comments": "Single mode test",
-            },
-        )
-        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-        data = res.get_json()
-        self.assertEqual(len(data["uploads"]), 1)
-        dsid = data["uploads"][0]["dataset_mfid"]
-
-        # Verify dataset created and linked
-        self.assertIn(dsid, self.store["datasets"])
-        ds = self.store["datasets"][dsid]
-        self.assertEqual(ds["instrument_mfid"], "0tmz7j9xmsrvn000tbs1zjwgpr")
-        self.assertIsNone(ds["measurement"])
-        self.assertNotIn("upload_mode", ds["scientific_metadata"])
-        self.assertIn((sample_uuid, dsid), self.store["sample_datasets"])
-
-    def test_inorganic_xrd_flat_multi_mode(self):
-        # Create 2 samples
-        s1 = cruc_client.samples.create(Sample(sample_name="TF_A", project_id=self.project_id, owner=self.orcid))["unique_id"]
-        s2 = cruc_client.samples.create(Sample(sample_name="TF_B", project_id=self.project_id, owner=self.orcid))["unique_id"]
-
-        res = self.client.post(
-            "/inorganic-xrd/api/create-uploads",
-            json={
-                "mode": "flat_multi",
-                "filename": "combined_run.txt",
-                "samples": [
-                    {"position": "S01", "sample_name": "TF_A", "sample_uuid": s1},
-                    {"position": "S02", "sample_name": "TF_B", "sample_uuid": s2},
-                ],
-                "comments": "Flat multi test",
-            },
-        )
-        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-        data = res.get_json()
-        uploads = data["uploads"]
-        self.assertEqual(len(uploads), 2)
-
-        for u, expected_s, expected_pos in zip(uploads, [s1, s2], ["S01", "S02"]):
-            dsid = u["dataset_mfid"]
-            self.assertIn(dsid, self.store["datasets"])
-            self.assertIn((expected_s, dsid), self.store["sample_datasets"])
-            ds = self.store["datasets"][dsid]
-            self.assertIsNone(ds["measurement"])
-            self.assertEqual(ds["scientific_metadata"]["position"], expected_pos)
-            self.assertNotIn("upload_mode", ds["scientific_metadata"])
-
-    def test_inorganic_xrd_parent_child_mode(self):
-        # Create parent and child samples
-        parent = cruc_client.samples.create(Sample(sample_name="Parent_Tray", project_id=self.project_id, owner=self.orcid))["unique_id"]
-        c1 = cruc_client.samples.create(Sample(sample_name="Child_01", project_id=self.project_id, owner=self.orcid))["unique_id"]
-        c2 = cruc_client.samples.create(Sample(sample_name="Child_02", project_id=self.project_id, owner=self.orcid))["unique_id"]
-        cruc_client.samples.link(parent, c1)
-        cruc_client.samples.link(parent, c2)
-
-        # 1. resolve-children endpoint
-        res_resolve = self.client.post(
-            "/inorganic-xrd/api/resolve-children",
-            json={"sample_uuid": parent},
-        )
-        self.assertEqual(res_resolve.status_code, 200)
-        children = res_resolve.get_json()["children"]
-        self.assertEqual(len(children), 2)
-        self.assertEqual([c["unique_id"] for c in children], [c1, c2])
-
-        # 2. create-uploads in parent_child mode
-        res_upload = self.client.post(
-            "/inorganic-xrd/api/create-uploads",
-            json={
-                "mode": "parent_child",
-                "filename": "multi_xrd.txt",
-                "parent_uuid": parent,
-                "child_uuids": [c1, c2],
-                "comments": "Parent child XRD test",
-            },
-        )
-        self.assertEqual(res_upload.status_code, 200, res_upload.get_data(as_text=True))
-        data = res_upload.get_json()
-        parent_dsid = data["parent_dataset_mfid"]
-        child_entries = data["children"]
-        self.assertEqual(len(child_entries), 2)
-
-        # Parent dataset assertions
-        self.assertIn((parent, parent_dsid), self.store["sample_datasets"])
-        p_ds = self.store["datasets"][parent_dsid]
-        self.assertEqual(p_ds["scientific_metadata"]["upload_mode"], "parent")
-        self.assertIsNone(p_ds["measurement"])
-
-        # Child dataset assertions
-        for idx, ch_entry in enumerate(child_entries):
-            ch_dsid = ch_entry["child_dataset_mfid"]
-            ch_sample_uuid = ch_entry["sample_uuid"]
-            # Linked to parent dataset in store["dataset_links"]
-            self.assertIn((parent_dsid, ch_dsid), self.store["dataset_links"])
-            # Linked to respective child sample in store["sample_datasets"]
-            self.assertIn((ch_sample_uuid, ch_dsid), self.store["sample_datasets"])
-            ch_ds = self.store["datasets"][ch_dsid]
-            self.assertIsNone(ch_ds["measurement"])
-            self.assertEqual(ch_ds["scientific_metadata"]["position"], f"S{idx + 1:02d}")
-            self.assertNotIn("upload_mode", ch_ds["scientific_metadata"])
-
-        # Verify parent_child preserves position (e.g. S02) when an earlier child is omitted
-        res_upload_s02 = self.client.post(
-            "/inorganic-xrd/api/create-uploads",
-            json={
-                "mode": "parent_child",
-                "filename": "multi_xrd_sparse.txt",
-                "parent_uuid": parent,
-                "children": [{"uuid": c2, "position": "S02", "name": "Child_02"}],
-                "comments": "Sparse children",
-            },
-        )
-        self.assertEqual(res_upload_s02.status_code, 200)
-        sparse_ch_dsid = res_upload_s02.get_json()["children"][0]["child_dataset_mfid"]
-        sparse_ch_ds = self.store["datasets"][sparse_ch_dsid]
-        self.assertEqual(sparse_ch_ds["scientific_metadata"]["position"], "S02")
 
     # 3. spinbot_spinrun tests
     def test_spinbot_spinrun_create_upload_and_print_trays(self):
@@ -440,13 +304,12 @@ class MigratedUploadersGroup2Tests(unittest.TestCase):
             Dataset(dataset_name="OtherProjDS", project_id=other_project, owner="other-user", instrument_mfid="0tmz7j9xmsrvn000tbs1zjwgpr")
         )["dataset_mfid"]
 
-        # 1. Inorganic XRD single mode linking sample from other project -> 403
-        res1 = self.client.post("/inorganic-xrd/api/create-uploads", json={
-            "mode": "single",
-            "files": [{"filename": "xrd.txt", "sample_uuid": other_sample}],
+        # 1. Inorganic XRD linking a sample from another project -> 400, nothing created
+        res1 = self.client.post("/inorganic-xrd/api/create-datasets", json={
+            "items": [{"filename": "xrd.rasx", "sample_unique_id": other_sample}],
         })
-        self.assertEqual(res1.status_code, 403)
-        self.assertIn("belongs to project", res1.get_json()["error"])
+        self.assertEqual(res1.status_code, 400)
+        self.assertIn("belongs to project", res1.get_json()["rows"][0]["error"])
 
         # 2. SpinBot SpinRun linking sample from other project -> 403
         res2 = self.client.post("/spinbot-spinrun/api/create-upload", json={
