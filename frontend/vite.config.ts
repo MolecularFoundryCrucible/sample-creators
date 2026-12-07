@@ -32,7 +32,7 @@ export default defineConfig({
         synthesis: "src/manual-synthesis/synthesis-entry.jsx",
         traveler: "src/manual-synthesis/traveler-entry.jsx",
         instrument: "src/parsers/index.ts",
-        xrd120: "src/xrd120/index.ts",
+        rigaku_xrd: "src/rigaku_xrd/index.ts",
       },
     },
   },

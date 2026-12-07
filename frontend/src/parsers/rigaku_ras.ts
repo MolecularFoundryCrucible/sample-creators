@@ -103,15 +103,20 @@ export async function readRasSummary(file: Blob): Promise<RasSummary | null> {
 }
 
 /**
- * Splits a folder selection (webkitdirectory FileList) into .ras files, sorted by relative
- * path, and everything else (reported as ignored).
+ * Splits a folder selection (webkitdirectory FileList) into scan files with the given
+ * extension (".ras" by default, ".rasx" for SmartLab Studio II), sorted by relative path, and
+ * everything else (reported as ignored).
  */
-export function listRasFiles(files: Iterable<File>): { ras: RasFileEntry[]; ignored: string[] } {
+export function listRasFiles(
+  files: Iterable<File>,
+  extension = ".ras",
+): { ras: RasFileEntry[]; ignored: string[] } {
   const ras: RasFileEntry[] = []
   const ignored: string[] = []
+  const ext = extension.toLowerCase()
   for (const file of files) {
     const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-    if (/\.ras$/i.test(file.name)) ras.push({ file, relativePath })
+    if (file.name.toLowerCase().endsWith(ext)) ras.push({ file, relativePath })
     else ignored.push(relativePath)
   }
   ras.sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true }))

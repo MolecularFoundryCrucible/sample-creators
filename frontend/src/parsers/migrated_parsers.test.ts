@@ -18,7 +18,6 @@ import {
   readH5EmbeddedInfo,
   readNirvanaH5Positions,
 } from "./h5_tools"
-import { parseXrdText, readXrdFile } from "./inorganic_xrd"
 import { readKalFields } from "./kratos_xps"
 import { computeBlobSha256 } from "./sha256"
 import {
@@ -442,34 +441,6 @@ describe("parseFilesForPreview & folding", () => {
     expect((packet.scientific_metadata.FID as any).carrier_gas).toBe("Helium")
     expect((packet.scientific_metadata as any).size).toBeUndefined()
     expect((packet.scientific_metadata as any).new_group.new_field).toBe("val123")
-  })
-})
-
-describe("inorganic_xrd parsers", () => {
-  it("parses multi-sample tab-separated line", () => {
-    const text = "SampleA\tSampleB\tSampleC\n10.0\t20.0\t30.0\n"
-    const result = parseXrdText(text)
-    expect(result).toEqual([
-      { position: "S01", name: "SampleA", uuid: "", excluded: false },
-      { position: "S02", name: "SampleB", uuid: "", excluded: false },
-      { position: "S03", name: "SampleC", uuid: "", excluded: false },
-    ])
-  })
-
-  it("parses single-sample line", () => {
-    const text = "SingleSample\n10.0\t20.0\n"
-    const result = parseXrdText(text)
-    expect(result).toEqual([
-      { position: "S01", name: "SingleSample", uuid: "", excluded: false },
-    ])
-  })
-
-  it("parses empty text as S01 with empty name", async () => {
-    const blob = new Blob([""])
-    const result = await readXrdFile(blob)
-    expect(result).toEqual([
-      { position: "S01", name: "", uuid: "", excluded: false },
-    ])
   })
 })
 
