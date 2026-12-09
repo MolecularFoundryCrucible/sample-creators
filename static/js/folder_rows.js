@@ -344,7 +344,7 @@ function frApplyBelow(index) {
             n++;
         }
     }
-    renderXrdTable();
+    renderFrTable();
     showAlert('success', `Applied ${sample.sample_name} to ${n} row(s)`);
 }
 

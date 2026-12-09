@@ -80,11 +80,11 @@ class TemSessionUploadersTests(unittest.TestCase):
         home_html = self.client.get("/").get_data(as_text=True)
         self.assertIn('href="/division/ncem"', home_html)
 
-        # Verify m3_microscope appears at the end of B67
+        # Verify m3_microscope appears in B67, right after the other imaging tool
         b67_html = self.client.get("/division/b67").get_data(as_text=True)
         b67_main = b67_html.split('<main class="container">', 1)[1]
         b67_titles = re.findall(r"<h2[^>]*>(.*?)</h2>", b67_main)
-        self.assertEqual(b67_titles[-1], "Imaging - m3-Microscope")
+        self.assertEqual(b67_titles.index("Imaging - m3-Microscope"), b67_titles.index("Imaging - HiP-Microscope") + 1)
         self.assertIn('href="/m3-microscope/"', b67_main)
 
         # Verify all 6 NCEM TEMs appear in order under /division/ncem

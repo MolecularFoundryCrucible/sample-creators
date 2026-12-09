@@ -37,6 +37,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
             ("fabrication", 270, "b67"),
             ("hip_microscope", 280, "b67"),
             ("tem_sessions", 290, "ncem"),
+            ("jasco_cd", 300, "b67"),
         ]
         self.assertEqual(len(mods), len(expected_plugins))
         actual = [(m.NAME, m.ORDER, m.DIVISION) for m in mods]
@@ -51,7 +52,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
                 "b30_raman", "b30_xps", "b30_xrd120", "b30_gc_ec", "electrolyte", "schema_forms",
                 "print_only", "synthesis", "nirvana", "spinbot_spinrun",
                 "spinbot_photobox", "inorganic_xrd", "insitu_pl",
-                "dfs_microscope", "fabrication", "hip_microscope", "tem_sessions",
+                "dfs_microscope", "fabrication", "hip_microscope", "tem_sessions", "jasco_cd",
             ],
         )
         self.assertEqual(
@@ -67,6 +68,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
                 "dfs_microscope": "0tmz428dmnrf3000128mhfcmdg",
                 "hip_microscope": "0sh6zrzxhxybd000wwyrkcn2cw",
                 "inorganic_xrd": "0tmz7j9xmsrvn000tbs1zjwgpr",
+                "jasco_cd": "06h5r1cvcdr5q6zn4eh88ggn6c",
                 "spinbot_spinrun": "0sh6zrzxhxsa100089bznryq88",
                 "spinbot_photobox": "0t4ptyzswnyps0006tqctfjbpr",
                 "nirvana": "0t8vneqh81rbz000b41bdw6adw",
@@ -89,6 +91,7 @@ class ToolPluginRegistryTests(unittest.TestCase):
                 "dfs_microscope": "SingleSpecScopeFoundryH5Ingestor",
                 "hip_microscope": "SingleSpecScopeFoundryH5Ingestor",
                 "inorganic_xrd": "RigakuSmartLabRasxIngestor",
+                "jasco_cd": "JascoCdIngestor",
                 "spinbot_spinrun": "SpinbotSpinRunIngestor",
                 "nirvana": "NirvanaMultiPosLineScanIngestor",
             },

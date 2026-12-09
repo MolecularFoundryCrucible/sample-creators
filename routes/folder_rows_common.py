@@ -16,7 +16,6 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Callable
 
-from crucible.utils import get_tz_isoformat
 from crucible.utils.identifiers import is_mfid
 from flask import jsonify, request
 
@@ -252,9 +251,6 @@ def register_folder_rows_routes(bp, page: FolderRowsPage) -> None:
                             **files.metadata, "linked_sample_name": sample_name}
                 if comment:
                     sci_meta["comment"] = comment
-                timestamp = item["timestamp"]
-                if not timestamp and not reused and page.default_timestamp:
-                    timestamp = get_tz_isoformat()
                 dsid, is_existing = create_or_update_dataset(
                     orcid=user["orcid"],
                     project_id=project_id,
@@ -264,7 +260,8 @@ def register_folder_rows_routes(bp, page: FolderRowsPage) -> None:
                     measurement=page.measurement,
                     data_type=page.data_type,
                     data_format=files.data_format,
-                    timestamp=timestamp,
+                    timestamp=item["timestamp"],
+                    stamp_new=page.default_timestamp,
                     scientific_metadata=sci_meta,
                 )
                 cruc_client.datasets.link_sample(dataset_mfid=dsid, sample_mfid=sample["unique_id"])
