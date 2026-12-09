@@ -72,6 +72,7 @@ class DivisionPagesTests(unittest.TestCase):
                 "Nanofab - Quantum",
                 "Imaging - HiP-Microscope",
                 "Imaging - m3-Microscope",
+                "Bio - Jasco CD",
             ],
         )
 

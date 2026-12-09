@@ -8,9 +8,9 @@ extracted 2theta/cps text file. Datasets from the earlier .txt uploader stay in 
 """
 from __future__ import annotations
 
-from flask import Blueprint, render_template
+from flask import Blueprint
 
-from routes.rigaku_xrd_common import RigakuXrdPage, register_rigaku_routes
+from routes.rigaku_xrd_common import RigakuXrdPage, register_rigaku_routes, render_rigaku_page
 
 NAME = "inorganic_xrd"
 KEY = "inorganic_xrd"
@@ -37,17 +37,9 @@ BLUEPRINT = inorganic_xrd_bp
 
 @inorganic_xrd_bp.route("/")
 def page():
-    return render_template(
-        "rigaku_xrd.html",
-        page_title="Inorganic XRD Upload",
-        heading="Inorganic - XRD (Rigaku SmartLab) Upload and Logbook",
-        logbook_heading="Logbook of Recent Inorganic XRD Datasets",
-        api_base=URL_PREFIX,
-        ingestor=INGESTOR,
-        extension=PAGE.extension,
-        images=PAGE.images,
-        csv_filename=PAGE.csv_filename,
-    )
+    return render_rigaku_page(PAGE, api_base=URL_PREFIX, page_title="Inorganic XRD Upload",
+                              heading="Inorganic - XRD (Rigaku SmartLab) Upload and Logbook",
+                              logbook_heading="Logbook of Recent Inorganic XRD Datasets")
 
 
 register_rigaku_routes(inorganic_xrd_bp, PAGE)

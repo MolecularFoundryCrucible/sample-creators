@@ -50,8 +50,8 @@ class InorganicXrdTests(unittest.TestCase):
                          comment="ALD series")
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         first, second = r.get_json()["results"]
-        self.assertFalse(first["image_present"])
-        self.assertNotIn("image_present", second)
+        self.assertEqual(first["present_files"], {})
+        self.assertEqual(second["present_files"], {})
 
         ds = self.store["datasets"][first["dataset_mfid"]]
         self.assertEqual(ds["dataset_name"], "ALDBot_R4_1_XRD_on_ALD_film_R4")
@@ -75,11 +75,11 @@ class InorganicXrdTests(unittest.TestCase):
         again = self._create(item).get_json()["results"][0]
         self.assertEqual(again["dataset_mfid"], dsid)
         self.assertTrue(again["file_present"])
-        self.assertFalse(again["image_present"])
+        self.assertEqual(set(again["present_files"]), {"ALDBot_R4_1.rasx"})
 
         self.store["files"][dsid].append({"filename": "ALDBot__image_001_1.rasx"})
         third = self._create(item).get_json()["results"][0]
-        self.assertTrue(third["file_present"] and third["image_present"])
+        self.assertEqual(set(third["present_files"]), {"ALDBot_R4_1.rasx", "ALDBot__image_001_1.rasx"})
         self.assertEqual(len(self.store["datasets"]), 1)
 
     def test_rejects_other_file_types_and_bad_images(self):

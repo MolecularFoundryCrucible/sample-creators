@@ -1,0 +1,11 @@
+{% extends "folder_rows.html" %}
+{% block folder_help %}Each sample measured from the front and the back (front-N.jws and back-N.jws in the
+    same folder) becomes one dataset, linked to the sample chosen in its row; subfolders such as CD and
+    CD-washed give separate datasets. A jws2txt .txt export next to its .jws is uploaded with it, and the
+    ingestor writes any export that is missing. .txt files without their .jws and other files are not
+    uploaded. After upload, the derived CD (gen), CD (LD/LB), absorbance and g-factor spectra are
+    extracted into a child dataset.{% endblock %}
+{% block page_scripts %}
+{{ vite_entry('jasco_cd') }}
+<script src="{{ url_for('static', filename='js/jasco_cd.js') }}"></script>
+{% endblock %}
