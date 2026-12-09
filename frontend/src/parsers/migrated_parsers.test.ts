@@ -5,6 +5,7 @@ import {
   buildDatasetFormDescriptor,
   buildFormDescriptor,
   DATASET_FORM_KEYS,
+  ecTechniqueCouplesWithGc,
   foldIntoPacket,
   isMissing,
   otherDatasetFields,
@@ -187,6 +188,23 @@ describe("parseGcLogText", () => {
     expect(parseGcLogText(sampleLog, "run.txt", 100)).toBeNull()
     expect(parseGcLogText("col1\tcol2\tcol3\n", "run.log", 100)).toBeNull()
     expect(parseGcLogText("", "run.log", 0)).toBeNull()
+  })
+})
+
+describe("ecTechniqueCouplesWithGc", () => {
+  it("presets chronopotentiometry and chronoamperometry runs as GC-coupled", () => {
+    expect(ecTechniqueCouplesWithGc("Chronopotentiometry")).toBe(true)
+    expect(ecTechniqueCouplesWithGc("Chronoamperometry / Chronocoulometry")).toBe(true)
+    expect(ecTechniqueCouplesWithGc("CA")).toBe(true)
+    expect(ecTechniqueCouplesWithGc("cp")).toBe(true)
+  })
+
+  it("leaves other techniques and unknown ones unmarked", () => {
+    expect(ecTechniqueCouplesWithGc("Cyclic Voltammetry")).toBe(false)
+    expect(ecTechniqueCouplesWithGc("Potentio Electrochemical Impedance Spectroscopy")).toBe(false)
+    expect(ecTechniqueCouplesWithGc("Linear Sweep Voltammetry")).toBe(false)
+    expect(ecTechniqueCouplesWithGc(null)).toBe(false)
+    expect(ecTechniqueCouplesWithGc(undefined)).toBe(false)
   })
 })
 

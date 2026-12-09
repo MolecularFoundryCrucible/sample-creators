@@ -234,6 +234,15 @@ class B30GcEcTests(unittest.TestCase):
     def links_of(self, parent):
         return {child: self.store["dataset_link_types"][(p, child)] for p, child in self.store["dataset_links"] if p == parent}
 
+    def test_a_failed_sample_link_reports_the_datasets_already_saved(self):
+        with patch.object(cruc_client.datasets, "link_sample", side_effect=RuntimeError("403")):
+            res = self.confirm({"anode_sample_mfid": self.sample("Anode")})
+        self.assertEqual(res.status_code, 500)
+        body = res.get_json()
+        self.assertIn("Failed linking sample", body["error"])
+        self.assertEqual(set(body["datasets"]), {"gc", "parent", "ecs"})
+        self.assertEqual(len(body["datasets"]["ecs"]), 1)
+
     def test_confirm_creates_parent_with_gc_and_ec_children_and_links_samples(self):
         materials = self.materials()
         res = self.confirm(materials)
@@ -739,6 +748,14 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(parser.found["section-materials"][-2:], ["two-column", "left-panel"])
         self.assertEqual(parser.found["section-files"][-2:], ["two-column", "right-panel"])
 
+    def test_entry_tab_puts_the_default_parameters_above_the_samples(self):
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        self.assertLess(html.index('id="section-default-parameters"'), html.index('id="section-materials"'))
+        # The GC set plan shows under the GC folder, before the EC and mass flow files.
+        self.assertLess(html.index('id="gc-folder"'), html.index('id="gc-set-plan"'))
+        self.assertLess(html.index('id="gc-set-plan"'), html.index('id="gc-mpt-file"'))
+        self.assertIn('id="gc-mf-file"', html)
+
     def test_page_has_sample_tabs_and_slots_but_no_logbook_or_primary_sample(self):
         html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
         for marker in ('data-tab="tab-electrolyte"', 'data-tab="tab-membrane"', 'data-tab="tab-reference_electrode"',
@@ -749,6 +766,12 @@ class B30GcEcTests(unittest.TestCase):
             self.assertIn(f'id="gc-{role}-mfid"', html)
         for gone in ('data-tab="tab-recent"', 'id="sample_barcode"', 'id="gc-electrolyte-mfid"'):
             self.assertNotIn(gone, html)
+
+    def test_sample_tabs_keep_the_printer_apart_and_hide_three_electrode_fields(self):
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        # One printer section per sample tab (electrolyte and the sample types), outside the details.
+        self.assertEqual(html.count('class="section ec-printer-section"'), html.count('class="tab-panel"') - 2)
+        self.assertEqual(html.count('data-requires-field="electrode_configuration" data-requires-value="three-electrode"'), 3)
 
     def test_every_sample_slot_is_linked_to_all_three_datasets(self):
         slots = {f"{role}_sample_mfid": self.sample(role) for role in
@@ -782,6 +805,22 @@ class B30GcEcTests(unittest.TestCase):
             "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte},
         })
         self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, {cell, anolyte})
+
+    def test_reference_electrode_fields_are_only_saved_for_a_three_electrode_setup(self):
+        cell, anolyte, reference = self.sample("Cell"), self.sample("Anolyte"), self.sample("Reference")
+        reference_fields = {"ir_compensation_ohm": "5.2",
+                            "reference_electrode": {"sample_mfid": reference, "potential_V_vs_SHE": "0.197"}}
+        for configuration, kept in (("two-electrode", False), ("three-electrode", True)):
+            with self.subTest(configuration=configuration):
+                res = self.client.post("/b30-gc-ec/api/default-datasets", json={
+                    "dataset_name": "TEST_defaults", "scientific_metadata": self.default_metadata(
+                        cell, anolyte, {**reference_fields, "electrode_configuration": configuration})})
+                self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
+                dsid = res.get_json()["dataset_mfid"]
+                meta = self.store["datasets"][dsid]["scientific_metadata"]
+                self.assertEqual("reference_electrode" in meta, kept)
+                self.assertEqual("ir_compensation_ohm" in meta, kept)
+                self.assertEqual((reference, dsid) in self.store["sample_datasets"], kept)
 
     def test_default_parameters_are_validated_and_samples_must_be_in_the_project(self):
         cell, anolyte = self.sample("Cell"), self.sample("Anolyte")

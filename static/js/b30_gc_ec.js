@@ -502,12 +502,6 @@ function gcMptSelected(fileList) {
     addEcFiles(files);
 }
 
-// Only chronopotentiometry and chronoamperometry runs are normally paired with the GC data;
-// CV, EIS and the like are uploaded too but start unmarked. The user can flip each file.
-function ecTechniqueCouplesWithGc(technique) {
-    return /chrono\s*(potentio|ampero)metry|\b(CP|CA)\b/i.test(technique || '');
-}
-
 function ecTechniqueOf(entry) {
     return entry.parse.packet.dataset_fields.measurement || entry.parse.packet.scientific_metadata.technique || null;
 }
@@ -525,7 +519,8 @@ async function addEcFiles(files) {
                 continue;
             }
             const entry = { file, parse, coupled: false };
-            entry.coupled = ecTechniqueCouplesWithGc(ecTechniqueOf(entry));
+            // Chronopotentiometry and chronoamperometry runs start marked; the user can flip each file.
+            entry.coupled = window.InstrumentParsers.ecTechniqueCouplesWithGc(ecTechniqueOf(entry));
             gcEcFiles.push(entry);
         } catch (e) {
             problems.push(`Could not read ${file.name}: ${e.message}`);
@@ -1341,8 +1336,9 @@ async function setStatusPayload(set, gcDsid) {
 
 async function executeConfirmAndUpload(opts) {
     const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots } = opts;
-    // What the upload is called in messages: the GC set, or the first EC dataset without GC.
-    const uploadName = set ? set.datasetName : ecs[0].packet.dataset_fields.dataset_name;
+    // What the upload is called in messages and on its QR label: the parent's name, which the
+    // server takes from the GC dataset, or the first EC dataset without GC (as edited in the preview).
+    const uploadName = (gc || ecs[0]).packet.dataset_fields.dataset_name;
 
     const progressSection = document.getElementById('section-progress');
     const progressEl = document.getElementById('gc-upload-progress');
@@ -1567,7 +1563,7 @@ function offerNextSet() {
             gcSetIndex = next;
             resetPerSetInputs();
             renderGcPlan();
-            document.getElementById('section-sample')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            document.getElementById('section-materials')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
             showAlert('info', `Set ${nextName} selected. Enter its samples and EC and mass flow files, then upload.`);
         },
         'Continue',

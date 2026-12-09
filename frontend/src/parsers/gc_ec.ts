@@ -182,6 +182,12 @@ function leadingFloat(value: string | null | undefined): number | null {
   return match ? parseFloat(match[0]) : null
 }
 
+// Only chronopotentiometry and chronoamperometry runs are normally paired with the GC data;
+// CV, EIS and the like are uploaded too but start unmarked. The user can flip each file.
+export function ecTechniqueCouplesWithGc(technique: string | null | undefined): boolean {
+  return /chrono\s*(potentio|ampero)metry|\b(CP|CA)\b/i.test(technique ?? "")
+}
+
 /**
  * Parses Bio-Logic EC-Lab ASCII .mpt export bytes (latin-1).
  * Returns null if file is not supported.

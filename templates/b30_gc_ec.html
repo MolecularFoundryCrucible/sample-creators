@@ -93,6 +93,7 @@
                         references and the chromatograms (.ASC) of its runs form one set. One set is uploaded at a time.
                     </p>
                 </div>
+                <div id="gc-set-plan" class="hidden"></div>
 
                 <div class="form-group" style="margin-top:14px;">
                     <label>EC files (.mpt, optional)</label>
@@ -105,7 +106,6 @@
                         chronoamperometry); it is recorded on the dataset as gc_coupled, so analysis can pick those runs itself.
                     </p>
                 </div>
-                <div id="gc-set-plan" class="hidden"></div>
 
                 <div class="form-group">
                     <label>Mass flow file (.txt, optional)</label>
@@ -164,34 +164,6 @@
             <div class="form-group">
                 <label for="dd-dataset-name"><strong>Dataset Name</strong></label>
                 <input type="text" id="dd-dataset-name" placeholder="e.g. CO2RR_MEA_cell_default_v1" required style="max-width:480px;">
-            </div>
-            {% for section in default_dataset_sections %}
-            <div class="subsection-divider"></div>
-            <div class="subsection-header">{{ section.label }}</div>
-            <div class="params-row" style="flex-wrap:wrap;">
-                {% for field in section.fields %}
-                {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}
-                <div class="form-group">
-                    <label for="{{ field_id }}">{{ field.label }}</label>
-                    {% if field.type == 'select' %}
-                    <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}">
-                        <option value="">Select…</option>
-                        {% for option in field.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
-                    </select>
-                    {% elif field.type == 'sample' %}
-                    <div class="input-row">
-                        <input type="text" id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}"
-                               placeholder="Scan MFID" oninput="ddSampleChanged('{{ field_id }}')"
-                               onkeydown="if(event.key==='Enter') ddLookupSample('{{ field_id }}')">
-                        <button class="btn btn-secondary" type="button" onclick="ddLookupSample('{{ field_id }}')">Lookup</button>
-                    </div>
-                    <div id="{{ field_id }}-name" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;">Not looked up</div>
-                    {% else %}
-                    <input type="text" id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}"
-                           placeholder="{{ field.placeholder or '' }}">
-                    {% endif %}
-                </div>
-                {% endfor %}
             </div>
             {% for section in default_dataset_sections %}
             {% if not section.continues %}

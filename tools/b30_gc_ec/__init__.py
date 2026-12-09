@@ -136,7 +136,7 @@ def _clean(data: dict, key: str) -> str:
 
 
 def _existing_child(anchor_dsid: str | None, filename: str, project_id: str, is_mass_flow: bool,
-                    claimed: set[str] = frozenset()) -> str | None:
+                    claimed: frozenset[str] | set[str] = frozenset()) -> str | None:
     """The EC (or, with is_mass_flow, the mass flow) dataset next to the anchor dataset (the GC
     dataset, or another reused dataset of the upload) under its GC-EC parent, if it is empty or
     holds a file named filename (an earlier, possibly interrupted, upload). Datasets in claimed
@@ -527,14 +527,14 @@ def confirm_upload():
     except CrossProjectError as e:
         return jsonify({"error": str(e)}), 403
     except Exception as e:
-        return jsonify({"error": f"Failed saving dataset: {e}", "datasets": results}), 500
+        return jsonify({"error": f"Failed saving dataset: {e}", "datasets": {**results, "ecs": ec_results}}), 500
 
     for result in [*results.values(), *ec_results]:
         for mfid in sample_ids:
             try:
                 cruc_client.datasets.link_sample(dataset_mfid=result["dataset_mfid"], sample_mfid=mfid)
             except Exception as e:
-                return jsonify({"error": f"Failed linking material sample {mfid}: {e}"}), 500
+                return jsonify({"error": f"Failed linking sample {mfid}: {e}", "datasets": {**results, "ecs": ec_results}}), 500
 
     to_link = [(label, r) for label, r in (("GC", results.get("gc")), ("mass flow", results.get("mf"))) if r]
     to_link += [("EC", r) for r in ec_results]
@@ -542,7 +542,8 @@ def confirm_upload():
         try:
             _link_child(parent_mfid, result["dataset_mfid"])
         except Exception as e:
-            return jsonify({"error": f"Failed linking the {label} dataset to its parent: {e}", "datasets": results}), 500
+            return jsonify({"error": f"Failed linking the {label} dataset to its parent: {e}",
+                            "datasets": {**results, "ecs": ec_results}}), 500
 
     # A missing calibration link must not fail the upload: the calibration can sit in a
     # project where the link needs rights the app's key lacks. It is reported instead.
@@ -862,6 +863,11 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
         given = given if isinstance(given, dict) else {}
         values = {}
         for field in section["fields"]:
+            # A field hidden by its condition (e.g. the reference electrode of a two-electrode
+            # setup) is not saved, whatever the request holds.
+            requires = field.get("requires")
+            if requires and str(raw.get(requires["field"]) or "").strip() != requires["value"]:
+                continue
             value = given.get(field["key"])
             value = value.strip() if isinstance(value, str) else value
             if value in (None, ""):
