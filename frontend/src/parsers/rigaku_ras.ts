@@ -3,6 +3,9 @@
 // text, `*KEY "value"` lines, hardware names stored as "Japanese|English". Only what the
 // table shows is read here; the ingestor extracts the full metadata after upload.
 
+import { listFilesWithExtension } from "./folder_files"
+import type { FolderFile } from "./folder_files"
+
 export type RasSummary = {
   sampleName: string
   operator: string
@@ -20,7 +23,7 @@ export type RasSummary = {
   scanCount: number
 }
 
-export type RasFileEntry = { file: File; relativePath: string }
+export type RasFileEntry = FolderFile
 
 const KEY_VALUE_RE = /^\*(\S+)\s+"(.*)"\s*$/
 
@@ -111,15 +114,6 @@ export function listRasFiles(
   files: Iterable<File>,
   extension = ".ras",
 ): { ras: RasFileEntry[]; ignored: string[] } {
-  const ras: RasFileEntry[] = []
-  const ignored: string[] = []
-  const ext = extension.toLowerCase()
-  for (const file of files) {
-    const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-    if (file.name.toLowerCase().endsWith(ext)) ras.push({ file, relativePath })
-    else ignored.push(relativePath)
-  }
-  ras.sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true }))
-  ignored.sort()
-  return { ras, ignored }
+  const { matched, ignored } = listFilesWithExtension(files, extension)
+  return { ras: matched, ignored }
 }
