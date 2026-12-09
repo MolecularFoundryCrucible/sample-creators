@@ -35,6 +35,7 @@ export default defineConfig({
         rigaku_xrd: "src/rigaku_xrd/index.ts",
         jasco_cd: "src/jasco_cd/index.ts",
         folder_rows: "src/folder_rows/index.ts",
+        jupiter_afm: "src/jupiter_afm/index.ts",
       },
     },
   },
