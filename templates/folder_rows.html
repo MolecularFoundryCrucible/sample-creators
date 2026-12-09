@@ -120,6 +120,7 @@
 
 {% block scripts %}
 {{ vite_entry('upload') }}
+{{ vite_entry('folder_rows') }}
 {% block page_scripts %}{% endblock %}
 <script src="{{ url_for('static', filename='js/folder_rows.js') }}"></script>
 {% endblock %}

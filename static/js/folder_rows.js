@@ -121,6 +121,7 @@ function buildRow(row, i) {
                 </div>
                 <button type="button" class="btn btn-primary fr-sample-lookup" ${locked ? 'disabled' : ''}>Lookup</button>
                 <button type="button" class="btn fr-sample-apply" title="Use this sample for every row below that has none" ${row.sample && !locked ? '' : 'disabled'}>↓</button>
+                <button type="button" class="btn fr-sample-series" title="${escapeHtml(seriesTitle(row))}" ${canFillSeries(row) && !locked ? '' : 'disabled'}>↓+1</button>
             </div>
             <select class="fr-sample-choices hidden" style="margin-top:4px; width:100%;"></select>
             <div class="fr-sample-chosen info-text" style="margin-top:2px;"></div>
@@ -146,6 +147,7 @@ function buildRow(row, i) {
         }
     });
     tr.querySelector('.fr-sample-apply').addEventListener('click', () => frApplyBelow(i));
+    tr.querySelector('.fr-sample-series').addEventListener('click', () => frFillSeries(i));
 
     renderSampleChosen(row, tr);
     renderRowStatus(row, tr);
@@ -168,6 +170,79 @@ function renderSampleChosen(row, tr) {
     }
     const apply = tr.querySelector('.fr-sample-apply');
     if (apply) apply.disabled = !row.sample || row.done || frBusy;
+    const series = tr.querySelector('.fr-sample-series');
+    if (series) {
+        series.disabled = !canFillSeries(row) || row.done || frBusy;
+        series.title = seriesTitle(row);
+    }
+}
+
+// ========== Sample series ==========
+
+const SERIES_BATCH = 200; // names per resolve-sample-names request (the route's limit)
+
+function sampleSeries(name, count) {
+    return (window.FolderRows && window.FolderRows.sampleSeries(name, count)) || [];
+}
+
+function canFillSeries(row) {
+    return !!(row.sample && sampleSeries(row.sample.sample_name, 1).length);
+}
+
+function seriesTitle(row) {
+    if (!row.sample) return 'Choose a sample first, then fill the rows below with the next names in its series';
+    const next = sampleSeries(row.sample.sample_name, 2);
+    return next.length
+        ? `Fill the rows below that have no sample with the next sample names in this project: ${next.join(', ')}, …`
+        : `${row.sample.sample_name} does not end in a number, so there is no series to continue`;
+}
+
+// Fills the rows below with the next names in the chosen sample's series, one per row in
+// order (TF00235 -> TF00236, TF00237, …), looking each name up in the selected project. Rows
+// that already have a sample keep it; names with no (or no unique) sample leave their row empty.
+async function frFillSeries(index) {
+    const base = frRows[index].sample;
+    if (!base) return;
+    const below = frRows.slice(index + 1).filter(r => r.readable && !r.done);
+    const names = sampleSeries(base.sample_name, below.length);
+    const wanted = below.map((row, k) => ({ row, name: names[k] })).filter(w => w.name && !w.row.sample);
+    if (!wanted.length) {
+        showAlert('info', 'Every row below already has a sample.');
+        return;
+    }
+    frBusy = true;
+    renderFrTable();
+    const found = {};
+    const missing = [];
+    const ambiguous = [];
+    try {
+        for (let k = 0; k < wanted.length; k += SERIES_BATCH) {
+            const res = await api(FR_API('resolve-sample-names'), 'POST', { names: wanted.slice(k, k + SERIES_BATCH).map(w => w.name) });
+            Object.assign(found, res.samples || {});
+            missing.push(...(res.missing || []));
+            ambiguous.push(...(res.ambiguous || []));
+        }
+    } catch (e) {
+        frBusy = false;
+        renderFrTable();
+        showAlert('error', `Sample lookup failed: ${e.message}`);
+        return;
+    }
+    frBusy = false;
+    let filled = 0;
+    for (const w of wanted) {
+        if (found[w.name]) {
+            w.row.sample = found[w.name];
+            w.row.query = w.name;
+            filled++;
+        }
+    }
+    renderFrTable();
+    const list = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? `, … (${xs.length})` : '');
+    const parts = [`Filled ${plural(filled, 'row')} from ${base.sample_name}'s series`];
+    if (missing.length) parts.push(`not in this project: ${list(missing)}`);
+    if (ambiguous.length) parts.push(`more than one sample named ${list(ambiguous)}`);
+    showAlert(missing.length || ambiguous.length ? (filled ? 'info' : 'error') : 'success', parts.join('; ') + '.', { durationMs: 10000 });
 }
 
 function setRowStatus(row, text, kind) {

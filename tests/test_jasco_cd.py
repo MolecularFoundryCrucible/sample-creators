@@ -58,8 +58,8 @@ class JascoCdTests(unittest.TestCase):
         self.assertEqual(ds["dataset_name"], "CD_1_CD_on_AC-pre1_film_1")
         self.assertEqual((ds["measurement"], ds["data_type"], ds["data_format"]), ("CD", "CD Spectrum", "jws"))
         self.assertEqual(ds["instrument_mfid"], cd.INSTRUMENT_MFID)
-        # The ingestor sets the timestamp from the front side's measurement start.
-        self.assertFalse(ds.get("timestamp"))
+        # The upload time, until JascoCdIngestor sets the front side's measurement start.
+        self.assertTrue(ds.get("timestamp"))
         self.assertEqual(ds["scientific_metadata"], {
             "source_file": "front-1.jws", "relative_path": "AC-pre1/CD/#1",
             "front_file": "front-1.jws", "front_txt": "front-1.txt",
