@@ -14,6 +14,7 @@ New pages, instruments, panels and routes must look and work like the existing o
 |---|---|---|
 | One sample per dataset, files from the browser | `tools/b30_sem`, `tools/b30_raman` | `routes/instrument_page.py`, `static/js/instrument_page.js` |
 | File uploads with a metadata preview | `tools/b30_gc_ec`, `tools/insitu_pl` | `routes/uploader_common.py`, `static/js/uploader_common.js` |
+| A folder of files, one dataset per row (file group), a sample per row | `tools/b30_xrd120`, `tools/inorganic_xrd`, `tools/jasco_cd` | `routes/folder_rows_common.py`, `templates/folder_rows.html`, `static/js/folder_rows.js` (plus a page `FolderRowsAdapter`) |
 | Whole session folders | `tools/tem_sessions` | `routes/session_uploader.py`, `static/js/session_uploader.js` |
 | Deposition logbooks | `tools/b30_sputter`, `tools/b30_ebeam` | `routes/deposition_common.py`, `static/js/deposition_common.js` |
 | React islands | `tools/synthesis`, `tools/fabrication` | `frontend/src/manual-synthesis/`, `frontend/src/chip-map/` |
