@@ -34,6 +34,7 @@ from routes.uploader_common import (
 logger = logging.getLogger(__name__)
 
 MAX_ROWS = 500
+MAX_NAMES = 200
 SEARCH_LIMIT = 20
 MIN_SEARCH_CHARS = 3
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._+-]+")
@@ -206,6 +207,41 @@ def register_folder_rows_routes(bp, page: FolderRowsPage) -> None:
         samples = [_sample_summary(s) for s in matches
                    if s.get("unique_id") and (s.get("project_id") in (None, project_id))]
         return jsonify({"samples": samples, "exact": False})
+
+    @bp.route("/api/resolve-sample-names", methods=["POST"])
+    def resolve_sample_names():
+        """Exact sample names -> the one sample with that name in the selected project.
+
+        Used to fill rows with a series of names (TF00236, TF00237, ...). A name with no sample,
+        or with several, maps to null and is reported in "missing" or "ambiguous".
+        """
+        user, err = require_logged_in_user()
+        if err:
+            return err
+        project_id = user["selected_project"]
+        names = (request.get_json(silent=True) or {}).get("names")
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            return jsonify({"error": "names must be a list of sample names"}), 400
+        names = list(dict.fromkeys(n.strip() for n in names if n.strip()))
+        if len(names) > MAX_NAMES:
+            return jsonify({"error": f"At most {MAX_NAMES} names per request"}), 400
+
+        samples, missing, ambiguous = {}, [], []
+        for name in names:
+            try:
+                found = cruc_client.samples.list(sample_name=name, project_id=project_id, limit=5) or []
+            except Exception as e:
+                logger.error(f"[{page.key}] sample lookup for {name!r} failed: {e}")
+                return jsonify({"error": f"Sample lookup failed: {e}"}), 500
+            # Only exact names in this project; the list filter is not trusted to be exact.
+            found = [s for s in found if s.get("unique_id") and s.get("sample_name") == name
+                     and s.get("project_id") in (None, project_id)]
+            if len(found) == 1:
+                samples[name] = _sample_summary(found[0])
+            else:
+                samples[name] = None
+                (ambiguous if found else missing).append(name)
+        return jsonify({"samples": samples, "missing": missing, "ambiguous": ambiguous})
 
     @bp.route("/api/create-datasets", methods=["POST"])
     def create_datasets():
