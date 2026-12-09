@@ -9,9 +9,9 @@ page (routes/rigaku_xrd_common.py).
 """
 from __future__ import annotations
 
-from flask import Blueprint, render_template
+from flask import Blueprint
 
-from routes.rigaku_xrd_common import RigakuXrdPage, is_ingestor_child, register_rigaku_routes
+from routes.rigaku_xrd_common import RigakuXrdPage, is_ingestor_child, register_rigaku_routes, render_rigaku_page
 
 NAME = "b30_xrd120"
 KEY = "b30_xrd120"
@@ -44,17 +44,9 @@ BLUEPRINT = b30_xrd120_bp
 
 @b30_xrd120_bp.route("/")
 def page():
-    return render_template(
-        "rigaku_xrd.html",
-        page_title="B30 XRD-120 Upload",
-        heading="B30 - XRD-120 (Rigaku SmartLab) Upload and Logbook",
-        logbook_heading="Logbook of Recent XRD-120 Datasets",
-        api_base=URL_PREFIX,
-        ingestor=INGESTOR,
-        extension=PAGE.extension,
-        images=PAGE.images,
-        csv_filename=PAGE.csv_filename,
-    )
+    return render_rigaku_page(PAGE, api_base=URL_PREFIX, page_title="B30 XRD-120 Upload",
+                              heading="B30 - XRD-120 (Rigaku SmartLab) Upload and Logbook",
+                              logbook_heading="Logbook of Recent XRD-120 Datasets")
 
 
 register_rigaku_routes(b30_xrd120_bp, PAGE)
