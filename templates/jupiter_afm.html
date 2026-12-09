@@ -1,0 +1,9 @@
+{% extends "folder_rows.html" %}
+{% block folder_help %}Every .ibw image in the folder (including subfolders) becomes its own dataset, linked
+    to the sample chosen in its row; use ↓ to give the rows below the same sample, or ↓+1 for the next
+    sample names in a series. Other files are ignored. After upload, the scan settings, per-channel
+    statistics and a preview are added to each dataset.{% endblock %}
+{% block page_scripts %}
+{{ vite_entry('jupiter_afm') }}
+<script src="{{ url_for('static', filename='js/jupiter_afm.js') }}"></script>
+{% endblock %}
