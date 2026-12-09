@@ -18,6 +18,7 @@ import {
   parseGcLogText,
 } from "./gc_ec"
 import type { Collision, FormFieldDescriptor, ParsedPacket, PreviewableFile } from "./gc_ec"
+import { MASS_FLOW_ROLES_KEY, parseMassFlowText } from "./gc_mass_flow"
 import { gcSetDatasetName, planGcSets } from "./gc_sets"
 import type { GcFileInput, GcSet, GcSetPlan } from "./gc_sets"
 import {
@@ -54,6 +55,8 @@ export {
   parseGcLogText,
   parseBiologicMptBytes,
   parseFilesForPreview,
+  parseMassFlowText,
+  MASS_FLOW_ROLES_KEY,
   planGcSets,
   gcSetDatasetName,
   buildFormDescriptor,
@@ -104,6 +107,8 @@ const parserBundle = {
   parseGcLogText,
   parseBiologicMptBytes,
   parseFilesForPreview,
+  parseMassFlowText,
+  MASS_FLOW_ROLES_KEY,
   planGcSets,
   gcSetDatasetName,
   buildFormDescriptor,

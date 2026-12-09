@@ -345,6 +345,31 @@ input[readonly] {
     flex: 1;
 }
 
+/* Fixed-column field grid: labels share a two-line box so inputs line up across a row. */
+.params-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 12px;
+    align-items: start;
+}
+
+.params-grid .form-group.span-2 {
+    grid-column: span 2;
+}
+
+.params-grid .form-group > label {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-end;
+    align-items: baseline;
+    column-gap: 4px;
+    min-height: 34px;
+}
+
+.params-grid .input-row input {
+    min-width: 0;
+}
+
 .info-text {
     font-size: 14px;
     color: #4a5568;

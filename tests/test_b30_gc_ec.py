@@ -149,6 +149,34 @@ class B30GcEcTests(unittest.TestCase):
             "time_created": "t7", "current": True,
         })
 
+    def preview_with_ec_and_mf(self, gc_dsid, mf_sha="f" * 64):
+        return self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_dsid": gc_dsid, "ec_sha256": "e" * 64, "ec_filename": "run_CA.mpt",
+            "mf_sha256": mf_sha, "mf_filename": "2026-11-18_16-57-51_flows.txt",
+        }).get_json()
+
+    def test_prepare_preview_keeps_the_empty_ec_and_mass_flow_children_apart(self):
+        first = self.confirm(self.materials(), with_mf=True).get_json()
+        ec_dsid, mf_dsid = first["ec"]["dataset_mfid"], first["mf"]["dataset_mfid"]
+        data = self.preview_with_ec_and_mf(first["gc"]["dataset_mfid"])
+        self.assertEqual(data["ec"]["dsid"], ec_dsid)
+        self.assertEqual(data["mf"], {"dsid": mf_dsid, "reused_dataset": True, "file": {"state": "new"}})
+
+    def test_prepare_preview_does_not_take_the_ec_child_for_a_missing_mass_flow_child(self):
+        first = self.confirm(self.materials()).get_json()
+        data = self.preview_with_ec_and_mf(first["gc"]["dataset_mfid"])
+        self.assertEqual(data["ec"]["dsid"], first["ec"]["dataset_mfid"])
+        self.assertEqual(data["mf"], {"dsid": None, "reused_dataset": False, "file": None})
+
+    def test_prepare_preview_reuses_a_mass_flow_dataset_by_hash_and_has_none_without_one(self):
+        mf_dsid = self.dataset_with_file("Mass flow", "c" * 64, "flows.txt")
+        data = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "a" * 64, "mf_sha256": "c" * 64, "mf_filename": "flows.txt",
+        }).get_json()
+        self.assertEqual(data["mf"]["dsid"], mf_dsid)
+        self.assertEqual(data["mf"]["file"]["state"], "stored")
+        self.assertIsNone(self.client.post("/b30-gc-ec/api/prepare-preview", json={"gc_sha256": "a" * 64}).get_json()["mf"])
+
     def test_prepare_preview_does_not_reuse_an_ec_child_holding_another_file(self):
         gc_dsid, _ = self.interrupted_set([{"mfid": "F" * 26, "filename": "other.mpt", "sha256_hash": "d" * 64}])
         self.assertEqual(self.preview_with_ec(gc_dsid), {"dsid": None, "reused_dataset": False, "file": None})
@@ -173,7 +201,7 @@ class B30GcEcTests(unittest.TestCase):
 
     # confirm-upload
 
-    def confirm(self, materials, with_ec=True, gc_dsid=None, ec_dsid=None):
+    def confirm(self, materials, with_ec=True, gc_dsid=None, ec_dsid=None, with_mf=False):
         body = {
             "gc": {
                 "dsid": gc_dsid,
@@ -194,6 +222,12 @@ class B30GcEcTests(unittest.TestCase):
                 "dataset_fields": {"dataset_name": "EC", "measurement": "Chronoamperometry"},
                 "scientific_metadata": {"technique": "electrochemistry"},
                 "keywords": ["CO2RR"],
+            }
+        if with_mf:
+            body["mf"] = {
+                "dataset_fields": {"dataset_name": "MF", "measurement": "Mass Flow"},
+                "scientific_metadata": {"mass_flow_roles": {"cathode_inlet": "2"}},
+                "keywords": ["mass flow"],
             }
         return self.client.post("/b30-gc-ec/api/confirm-upload", json=body)
 
@@ -227,7 +261,7 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(rec["data_type"], "GC-EC Set")
         self.assertEqual(rec["instrument_mfid"], INSTRUMENT_MFID)
         self.assertEqual(rec["scientific_metadata"]["gc_set"], {"runs": 2})
-        self.assertEqual(rec["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": "EC"})
+        self.assertEqual(rec["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": ["EC"], "gc_coupled_ec": []})
         self.assertEqual(set(rec["keywords"]), {"FID", "TCD", "CO2RR"})
 
         self.assertEqual(self.links_of(parent), {gc_dsid: "is_part_of", ec_dsid: "is_part_of"})
@@ -255,6 +289,37 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(ec["anode_material"], "Ir/Ta foil")
         self.assertEqual(ec["sample_roles"], roles)
 
+    def test_confirm_adds_a_mass_flow_child_next_to_gc_and_ec(self):
+        materials = self.materials()
+        res = self.confirm(materials, with_mf=True)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        parent, gc_dsid, ec_dsid, mf_dsid = (data[k]["dataset_mfid"] for k in ("parent", "gc", "ec", "mf"))
+        self.assertEqual(len({parent, gc_dsid, ec_dsid, mf_dsid}), 4)
+        mf = self.store["datasets"][mf_dsid]
+        self.assertEqual(mf["measurement"], "Mass Flow")
+        self.assertEqual(mf["scientific_metadata"]["mass_flow_roles"], {"cathode_inlet": "2"})
+        self.assertEqual(self.links_of(parent), {gc_dsid: "is_part_of", ec_dsid: "is_part_of", mf_dsid: "is_part_of"})
+        rec = self.store["datasets"][parent]["scientific_metadata"]
+        self.assertEqual(rec["children"], {"gc": "20260924_01_testing", "ec": ["EC"], "gc_coupled_ec": [], "mass_flow": "MF"})
+        self.assertNotIn("mass_flow_roles", rec)
+        self.assertEqual(set(self.store["datasets"][parent]["keywords"]), {"FID", "TCD", "CO2RR", "mass flow"})
+        for dsid in (parent, gc_dsid, ec_dsid, mf_dsid):
+            self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, set(materials.values()))
+
+    def test_confirm_mass_flow_without_ec_and_the_default_has_none(self):
+        data = self.confirm(self.materials(), with_ec=False, with_mf=True).get_json()
+        self.assertIsNone(data["ec"])
+        self.assertEqual(set(self.links_of(data["parent"]["dataset_mfid"])),
+                         {data["gc"]["dataset_mfid"], data["mf"]["dataset_mfid"]})
+        self.assertIsNone(self.confirm(self.materials()).get_json()["mf"])
+
+    def test_confirm_rejects_a_mass_flow_that_is_not_an_object(self):
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "TEST_mf"}}, "mf": "nope",
+        })
+        self.assertEqual(res.status_code, 400)
+
     def test_confirm_without_mpt_creates_parent_and_gc_only(self):
         before = len(self.store["datasets"])
         res = self.confirm(self.materials(), with_ec=False)
@@ -264,7 +329,7 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(len(self.store["datasets"]), before + 2)
         parent = data["parent"]["dataset_mfid"]
         self.assertEqual(self.links_of(parent), {data["gc"]["dataset_mfid"]: "is_part_of"})
-        self.assertEqual(self.store["datasets"][parent]["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": None})
+        self.assertEqual(self.store["datasets"][parent]["scientific_metadata"]["children"], {"gc": "20260924_01_testing"})
 
     def test_confirm_retry_reuses_parent_and_children_without_duplicate_links(self):
         materials = self.materials()
@@ -318,10 +383,82 @@ class B30GcEcTests(unittest.TestCase):
             dsid = data[kind]["dataset_mfid"]
             self.assertEqual([s for s, d in self.store["sample_datasets"] if d == dsid], [])
 
+    def ec_payload(self, name, technique, coupled, dsid=None):
+        return {
+            "dsid": dsid,
+            "dataset_fields": {"dataset_name": name, "measurement": technique, "timestamp": "2026-01-27T18:00:00"},
+            "scientific_metadata": {"technique": technique, "gc_coupled": coupled, "sample_roles": {"anode": "A"}},
+            "keywords": ["gc-coupled"] if coupled else [],
+        }
+
+    def confirm_ecs(self, ecs, **extra):
+        return self.client.post("/b30-gc-ec/api/confirm-upload", json={"ecs": ecs, **extra})
+
+    def test_confirm_without_gc_makes_one_ec_child_per_file_under_the_parent(self):
+        materials = self.materials()
+        res = self.confirm_ecs([
+            self.ec_payload("CV_run", "Cyclic Voltammetry", False),
+            self.ec_payload("CA_run", "Chronoamperometry", True),
+        ], **materials)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertIsNone(data["gc"])
+        self.assertEqual(len(data["ecs"]), 2)
+        self.assertEqual(data["ec"], data["ecs"][0])
+        parent = data["parent"]["dataset_mfid"]
+        self.assertEqual(set(self.links_of(parent)), {e["dataset_mfid"] for e in data["ecs"]})
+        rec = self.store["datasets"][parent]
+        self.assertEqual(rec["dataset_name"], "CV_run")
+        self.assertEqual(rec["scientific_metadata"]["children"],
+                         {"ec": ["CV_run", "CA_run"], "gc_coupled_ec": ["CA_run"]})
+        self.assertEqual(rec["scientific_metadata"]["sample_roles"], {"anode": "A"})
+        flags = [self.store["datasets"][e["dataset_mfid"]]["scientific_metadata"]["gc_coupled"] for e in data["ecs"]]
+        self.assertEqual(flags, [False, True])
+        for dsid in (parent, *(e["dataset_mfid"] for e in data["ecs"])):
+            self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, set(materials.values()))
+
+    def test_confirm_with_gc_links_every_ec_child_and_lists_the_coupled_ones(self):
+        body = self.confirm(self.materials(), with_ec=False).get_json()
+        res = self.confirm_ecs([self.ec_payload("CV_run", "Cyclic Voltammetry", False),
+                                self.ec_payload("CP_run", "Chronopotentiometry", True)],
+                               gc={"dataset_fields": {"dataset_name": "20260924_01_testing"},
+                                   "dsid": body["gc"]["dataset_mfid"]})
+        data = res.get_json()
+        children = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]["children"]
+        self.assertEqual(children["gc_coupled_ec"], ["CP_run"])
+        self.assertEqual(len(self.links_of(data["parent"]["dataset_mfid"])), 3)
+
+    def test_confirm_rejects_malformed_ecs(self):
+        for ecs in ("nope", ["nope"]):
+            res = self.confirm_ecs(ecs)
+            self.assertEqual(res.status_code, 400)
+
+    def test_prepare_preview_accepts_ec_files_without_gc_and_keeps_them_apart(self):
+        first = self.confirm_ecs([self.ec_payload("CV_run", "Cyclic Voltammetry", False),
+                                  self.ec_payload("CA_run", "Chronoamperometry", True)]).get_json()
+        cv, ca = (e["dataset_mfid"] for e in first["ecs"])
+        data = self.client.post("/b30-gc-ec/api/prepare-preview", json={"ecs": [
+            {"sha256": "1" * 64, "filename": "cv.mpt"}, {"sha256": "2" * 64, "filename": "ca.mpt"},
+        ]}).get_json()
+        self.assertIsNone(data["gc"])
+        # Nothing matches by hash and no dataset is reused, so there is no anchor: both start fresh.
+        self.assertEqual([e["reused_dataset"] for e in data["ecs"]], [False, False])
+        # With one EC dataset found by hash, its parent's other empty EC child goes to the other file.
+        self.store["files"][cv] = [{"mfid": "F" + "1" * 25, "filename": "cv.mpt", "sha256_hash": "1" * 64}]
+        data = self.client.post("/b30-gc-ec/api/prepare-preview", json={"ecs": [
+            {"sha256": "1" * 64, "filename": "cv.mpt"}, {"sha256": "2" * 64, "filename": "ca.mpt"},
+        ]}).get_json()
+        self.assertEqual([e["dsid"] for e in data["ecs"]], [cv, ca])
+        self.assertEqual(data["ecs"][0]["file"]["state"], "stored")
+
+    def test_prepare_preview_requires_gc_or_an_ec_file(self):
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={})
+        self.assertEqual(res.status_code, 400)
+
     def test_confirm_requires_gc_and_rejects_samples_from_other_projects(self):
         res = self.client.post("/b30-gc-ec/api/confirm-upload", json=self.materials())
         self.assertEqual(res.status_code, 400)
-        self.assertIn("gc is required", res.get_json()["error"])
+        self.assertIn("at least one EC file", res.get_json()["error"])
 
         before = len(self.store["datasets"])
         materials = self.materials()
@@ -693,6 +830,14 @@ class B30GcEcTests(unittest.TestCase):
         data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
         parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
         self.assertEqual(parent["default_parameters_dataset_mfid"], "0t" + "d" * 24)
+
+    def test_parent_and_children_keep_the_edited_default_parameters(self):
+        params = {"cell": {"type": "flow cell"}, "electrode_configuration": "two-electrode"}
+        body = {"gc": {"dataset_fields": {"dataset_name": "TEST_set"},
+                       "scientific_metadata": {"default_parameters": params, "gc_set": {}}}}
+        data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
+        self.assertEqual(self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]["default_parameters"], params)
+        self.assertEqual(self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"]["default_parameters"], params)
 
     # ingestion-status
 

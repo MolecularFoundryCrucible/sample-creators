@@ -3,20 +3,19 @@
     Each form appears at most once per page, so element ids are fixed. -#}
 
 {% macro printer_controls(select_id, button_id, onclick) -%}
-<div class="form-group">
-    <label for="{{ select_id }}">Barcode Printer</label>
+<section class="section ec-printer-section">
+    <h2>Barcode Printer</h2>
     <div class="input-row">
         <select id="{{ select_id }}" class="ec-printer-select"><option value="">Loading printers…</option></select>
         <button class="btn btn-secondary" type="button" onclick="populatePrinterSelect('{{ select_id }}')">Refresh</button>
         <button type="button" class="btn btn-primary" id="{{ button_id }}" onclick="{{ onclick }}" disabled>Print Created Barcode</button>
     </div>
-</div>
+</section>
 {%- endmacro %}
 
 {% macro electrolyte_form() -%}
 <section class="section ec-sample-form" data-ec-type="electrolyte">
     <h2>Electrolyte Details</h2>
-    {{ printer_controls('printer-name', 'print-electrolyte', 'printElectrolyte()') }}
     <form id="electrolyte-form" onsubmit="createElectrolyte(event)">
         <div class="form-group">
             <label for="electrolyte-name">Electrolyte Name</label>
@@ -86,20 +85,20 @@
         </table>
     </div>
 </section>
+{{ printer_controls('printer-name', 'print-electrolyte', 'printElectrolyte()') }}
 {%- endmacro %}
 
 {% macro sample_form(type_key, spec) -%}
 {%- set prefix = 'ec-' ~ type_key -%}
 <section class="section ec-sample-form" data-ec-type="{{ type_key }}">
     <h2>{{ spec.label }} Details</h2>
-    {{ printer_controls(prefix ~ '-printer', prefix ~ '-print', "printEcSample('" ~ type_key ~ "')") }}
     <form id="{{ prefix }}-form" onsubmit="createEcSample(event, '{{ type_key }}')">
         <div class="form-group">
             <label for="{{ prefix }}-name">{{ spec.label }} Name</label>
             <input type="text" id="{{ prefix }}-name" placeholder="{{ spec.name_placeholder or '' }}" required>
             <p class="help-text" id="{{ prefix }}-name-status"></p>
         </div>
-        <div class="params-row" style="flex-wrap:wrap;">
+        <div class="params-grid">
             {% for field in spec.fields %}
             <div class="form-group">
                 <label for="{{ prefix }}-field-{{ field.key }}">{{ field.label }}{% if not field.required %} <span class="help-text">(optional)</span>{% endif %}</label>
@@ -144,4 +143,5 @@
         <div class="dataset-saved-id" id="{{ prefix }}-created-id"></div>
     </div>
 </section>
+{{ printer_controls(prefix ~ '-printer', prefix ~ '-print', "printEcSample('" ~ type_key ~ "')") }}
 {%- endmacro %}
