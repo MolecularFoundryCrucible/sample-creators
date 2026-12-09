@@ -1,7 +1,8 @@
-// B30 GC-EC upload script: one GC set (folder) plus an optional EC (.mpt) file per upload.
+// B30 GC-EC upload script: an optional GC set (folder), optional EC (.mpt) files and an optional mass flow file per upload.
 
 document.addEventListener('DOMContentLoaded', async () => {
     initEcSampleForms();
+    initDefaultDatasetForm();
     await loadUserState();
     loadIngredientTypes();
 });
@@ -90,7 +91,7 @@ window.onEcSampleCreated = (typeKey, sample) => {
 
 // ========== Default parameters ==========
 
-let gcDefaultParameters = null; // { dataset_mfid, dataset_name } once loaded
+let gcDefaultParameters = null; // { dataset_mfid, dataset_name, parameters } once loaded
 
 function gcDefaultParametersChanged() {
     gcDefaultParameters = null;
@@ -110,7 +111,7 @@ async function gcLoadDefaultParameters() {
     status.textContent = 'Loading…';
     try {
         const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
-        gcDefaultParameters = { dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name };
+        gcDefaultParameters = { dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name, parameters: res.parameters || {} };
         const filled = [];
         for (const [role, sampleMfid] of Object.entries(res.slots || {})) {
             const slot = document.getElementById(`gc-${role}-mfid`);
@@ -126,6 +127,25 @@ async function gcLoadDefaultParameters() {
 }
 
 // ========== Default Dataset tab ==========
+
+// A barcode scanner ends each scan with Enter, which would submit the form half filled. Enter in a
+// field only runs that field's own handler (the MFID lookup); the button creates the dataset.
+function initDefaultDatasetForm() {
+    document.getElementById('default-dataset-form').addEventListener('keydown', event => {
+        if (event.key === 'Enter' && event.target.tagName === 'INPUT') event.preventDefault();
+    });
+    ddUpdateVisibility();
+}
+
+// Shows each field that "requires" a value of a top-level select (the reference electrode and iR
+// compensation need a three-electrode setup) only while that value is selected.
+function ddUpdateVisibility() {
+    for (const wrapper of document.querySelectorAll('#default-dataset-form [data-requires-field]')) {
+        const control = document.querySelector(
+            `#default-dataset-form .dd-field[data-section=""][data-key="${wrapper.dataset.requiresField}"]`);
+        wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
+    }
+}
 
 function ddSampleChanged(fieldId) {
     const nameEl = document.getElementById(`${fieldId}-name`);
@@ -159,7 +179,7 @@ async function createDefaultDataset(event) {
     const metadata = {};
     for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
         const value = field.value.trim();
-        if (!value) continue;
+        if (!value || field.closest('[data-requires-field]')?.classList.contains('hidden')) continue;
         const section = field.dataset.section;
         const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
         target[field.dataset.key] = value;
@@ -176,6 +196,7 @@ async function createDefaultDataset(event) {
             + `<a href="${escapeHtml(res.hub_url)}" target="_blank">View in Crucible Hub &rarr;</a>`;
         document.getElementById('dd-created').classList.remove('hidden');
         document.getElementById('default-dataset-form').reset();
+        ddUpdateVisibility();
         document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
         showAlert('success', `Created default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
     } catch (e) {
@@ -188,20 +209,38 @@ async function createDefaultDataset(event) {
 // ========== GC Set Planning ==========
 //
 // One upload is one GC set (FID/TCD logs, their control file and the runs'
-// chromatograms) plus an optional EC (.mpt) file. A folder can hold several sets;
-// they are uploaded one at a time, each with its own samples and EC file.
+// chromatograms), optionally with EC (.mpt) files; EC files can also be uploaded without a
+// set. A folder can hold several sets; they are uploaded one at a time, each with its own
+// samples and EC files.
 
 const GC_INGESTORS = {
     con: 'GCControlFileIngestor',
     log: 'GCLogIngestor',
     asc: 'GCChromatogramIngestor',
     mpt: 'BiologicMptIngestor',
+    // The mass flow .txt has no ingestor yet, so it is uploaded without an ingestion request.
+    // Set the class name once crucible-ingestion has one; the upload then requests it.
+    massflow: '',
 };
+
+// Flag on each EC dataset: the run is to be paired with the GC data (the server's GC_COUPLED_KEY).
+const GC_COUPLED_KEY = 'gc_coupled';
+const GC_COUPLED_KEYWORD = 'gc-coupled';
+
+// Electrode ports a mass flow controller can be assigned to (all optional): role -> label.
+// Roles are stored as mass_flow_roles (role -> controller id) on the mass flow dataset.
+const MASS_FLOW_ROLES = [
+    ['anode_inlet', 'Anode inlet'],
+    ['anode_outlet', 'Anode outlet'],
+    ['cathode_inlet', 'Cathode inlet'],
+    ['cathode_outlet', 'Cathode outlet'],
+];
 
 let gcPlan = null;
 let gcSetIndex = 0;
 const gcUploadedSets = new Map(); // datasetName -> confirm results of this page session
-let gcSelectedMpt = null;
+let gcEcFiles = []; // { file, parse, coupled } per EC file chosen
+let gcMassFlow = null; // { file, packet } once a mass flow file is read
 let gcUploadRunning = false;
 
 // Which sets of the folder are already in Crucible (see /api/set-status).
@@ -454,26 +493,152 @@ function renderMptFolderPicks() {
 
 function gcPickFolderMpt(index) {
     const pick = gcPlan?.mptFiles[index];
-    if (!pick) return;
-    document.getElementById('gc-mpt-file').value = '';
-    setSelectedMpt(pick.file);
+    if (pick) addEcFiles([pick.file]);
 }
 
 function gcMptSelected(fileList) {
-    setSelectedMpt((fileList && fileList[0]) || null);
-}
-
-function setSelectedMpt(file) {
-    gcSelectedMpt = file;
-    const status = document.getElementById('gc-mpt-status');
-    status.innerHTML = file
-        ? `EC file: <code>${escapeHtml(file.name)}</code> <button class="btn btn-secondary" type="button" style="padding:0 6px; font-size:11px;" onclick="clearSelectedMpt()">Clear</button>`
-        : 'No EC file selected';
-}
-
-function clearSelectedMpt() {
+    const files = Array.from(fileList || []);
     document.getElementById('gc-mpt-file').value = '';
-    setSelectedMpt(null);
+    addEcFiles(files);
+}
+
+function ecTechniqueOf(entry) {
+    return entry.parse.packet.dataset_fields.measurement || entry.parse.packet.scientific_metadata.technique || null;
+}
+
+async function addEcFiles(files) {
+    const status = document.getElementById('gc-mpt-status');
+    const problems = [];
+    for (const file of files) {
+        if (gcEcFiles.some(e => e.file.name === file.name && e.file.size === file.size)) continue;
+        status.textContent = `Reading ${file.name}…`;
+        try {
+            const parse = await window.InstrumentParsers.parseFilesForPreview([file], GC_INGESTORS.mpt);
+            if (parse.skipped.length) {
+                problems.push(`${file.name} is not a readable EC-Lab .mpt file.`);
+                continue;
+            }
+            const entry = { file, parse, coupled: false };
+            // Chronopotentiometry and chronoamperometry runs start marked; the user can flip each file.
+            entry.coupled = window.InstrumentParsers.ecTechniqueCouplesWithGc(ecTechniqueOf(entry));
+            gcEcFiles.push(entry);
+        } catch (e) {
+            problems.push(`Could not read ${file.name}: ${e.message}`);
+        }
+    }
+    renderEcFiles(problems);
+}
+
+function removeEcFile(index) {
+    gcEcFiles.splice(index, 1);
+    renderEcFiles();
+}
+
+function clearEcFiles() {
+    gcEcFiles = [];
+    document.getElementById('gc-mpt-file').value = '';
+    renderEcFiles();
+}
+
+function setEcCoupled(index, coupled) {
+    if (gcEcFiles[index]) gcEcFiles[index].coupled = coupled;
+}
+
+function renderEcFiles(problems = []) {
+    const el = document.getElementById('gc-mpt-status');
+    let html = problems.map(p => `<div class="alert alert-warning" style="font-size:12px; margin-bottom:4px;">${escapeHtml(p)}</div>`).join('');
+    if (!gcEcFiles.length) {
+        el.innerHTML = html + 'No EC files selected';
+        return;
+    }
+    html += '<table class="preview-table" style="width:100%; font-size:12px;"><thead><tr><th>EC file</th><th>Technique</th><th>Couples with GC</th><th></th></tr></thead><tbody>';
+    gcEcFiles.forEach((entry, i) => {
+        html += `<tr>
+            <td><code>${escapeHtml(entry.file.name)}</code></td>
+            <td>${escapeHtml(ecTechniqueOf(entry) || 'unknown')}</td>
+            <td style="text-align:center;"><input type="checkbox" ${entry.coupled ? 'checked' : ''} onchange="setEcCoupled(${i}, this.checked)"></td>
+            <td><button class="btn btn-secondary" type="button" style="padding:0 6px; font-size:11px;" onclick="removeEcFile(${i})">Remove</button></td>
+        </tr>`;
+    });
+    html += '</tbody></table>';
+    el.innerHTML = html;
+}
+
+// ========== Mass flow file ==========
+
+function clearSelectedMassFlow() {
+    document.getElementById('gc-mf-file').value = '';
+    gcMassFlow = null;
+    document.getElementById('gc-mf-status').textContent = 'No mass flow file selected';
+    const mapping = document.getElementById('gc-mf-mapping');
+    mapping.classList.add('hidden');
+    mapping.innerHTML = '';
+}
+
+async function gcMassFlowSelected(fileList) {
+    const file = fileList && fileList[0];
+    if (!file) {
+        clearSelectedMassFlow();
+        return;
+    }
+    const status = document.getElementById('gc-mf-status');
+    status.textContent = `Reading ${file.name}…`;
+    try {
+        const packet = window.InstrumentParsers.parseMassFlowText(await file.text(), file.name, file.size);
+        if (!packet) {
+            clearSelectedMassFlow();
+            status.textContent = `${file.name} is not a mass flow log (no "Mass Flow [SCCM]_<n>" column).`;
+            return;
+        }
+        gcMassFlow = { file, packet };
+    } catch (e) {
+        clearSelectedMassFlow();
+        status.textContent = `Could not read ${file.name}: ${e.message}`;
+        return;
+    }
+    status.innerHTML = `Mass flow file: <code>${escapeHtml(file.name)}</code> <button class="btn btn-secondary" type="button" style="padding:0 6px; font-size:11px;" onclick="clearSelectedMassFlow()">Clear</button>`;
+    renderMassFlowMapping();
+}
+
+function massFlowControllers() {
+    return gcMassFlow?.packet.scientific_metadata.mass_flow_preview?.controllers || {};
+}
+
+// One row per controller found in the file, with an optional port assignment.
+function renderMassFlowMapping() {
+    const el = document.getElementById('gc-mf-mapping');
+    const num = (value, unit) => (value === null || value === undefined ? 'n/a' : `${value} ${unit}`);
+    const options = '<option value="">Not assigned</option>' +
+        MASS_FLOW_ROLES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
+    const rows = Object.entries(massFlowControllers()).map(([id, c]) => `
+        <tr>
+            <td>Controller ${escapeHtml(id)}</td>
+            <td>${escapeHtml(c.gas || 'n/a')}</td>
+            <td>${escapeHtml(num(c.mean_flow_sccm, 'sccm'))}</td>
+            <td>${escapeHtml(num(c.mean_setpoint_sccm, 'sccm'))}</td>
+            <td><select class="gc-mf-role" data-controller="${escapeHtml(id)}" onchange="massFlowRoleChanged(this)">${options}</select></td>
+        </tr>`).join('');
+    el.innerHTML = `<table class="preview-table" style="width:100%;">
+        <thead><tr><th>Controller</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Assign to (optional)</th></tr></thead>
+        <tbody>${rows}</tbody></table>`;
+    el.classList.remove('hidden');
+}
+
+// A port serves one controller: choosing it on one row frees it on the others.
+function massFlowRoleChanged(changed) {
+    if (!changed.value) return;
+    for (const select of document.querySelectorAll('.gc-mf-role')) {
+        if (select !== changed && select.value === changed.value) select.value = '';
+    }
+}
+
+// role -> controller id for the assigned controllers.
+function readMassFlowRoles() {
+    const roles = {};
+    for (const select of document.querySelectorAll('.gc-mf-role')) {
+        if (select.value) roles[select.value] = select.dataset.controller;
+    }
+    return roles;
 }
 
 // ========== Preview & Upload Flow ==========
@@ -511,102 +676,132 @@ function applyUserInputs(packet, prepareRes, comments, keywords) {
     }
 }
 
+// Shapes the parsed FID/TCD logs into the GC dataset packet of the set.
+function prepareGcPacket(gcParse, set) {
+    const gcPacket = gcParse.packet;
+    // Each log proposes its own stem ("<set>_FID" / "<set>_TCD") as the dataset name; the
+    // set name replaces both, so that difference is not a real collision.
+    gcParse.collisions = (gcParse.collisions || []).filter(c => c.field !== 'dataset_name');
+    gcPacket.dataset_fields.dataset_name = set.datasetName;
+    gcPacket.dataset_fields.data_format = null;
+    // The browser's log summary goes under its own key: values already on the record
+    // win when ingestion merges, so the ingestor must be the only writer of FID/TCD.
+    const logPreview = {};
+    for (const detector of gcPacket.keywords || []) {
+        if (gcPacket.scientific_metadata[detector] && typeof gcPacket.scientific_metadata[detector] === 'object') {
+            logPreview[detector] = gcPacket.scientific_metadata[detector];
+            delete gcPacket.scientific_metadata[detector];
+        }
+    }
+    if (Object.keys(logPreview).length) gcPacket.scientific_metadata.log_preview = logPreview;
+    gcPacket.scientific_metadata.gc_set = {
+        fid_log: set.fidLog.name,
+        tcd_log: set.tcdLog.name,
+        // Identifies the (append-only) log across uploads; dataset names can repeat.
+        first_run: set.runs[0] || null,
+        control_files: set.controlFiles.map(c => c.name),
+        chromatogram_count: set.ascFiles.length,
+        run_count: set.runs.length,
+        missing_chromatograms: set.missingAsc,
+    };
+}
+
 async function startPreviewAndUpload() {
     if (gcUploadRunning) return;
     if (!currentUserState || !currentUserState.selected_project) {
         showAlert('warning', 'Please login and select a project first.');
         return;
     }
+    // GC files are optional: an upload needs a GC set, EC files, or both.
     const set = gcCurrentSet();
-    if (!set) {
-        showAlert('warning', 'Select a GC data folder with at least one FID/TCD log pair.');
+    const ecEntries = gcEcFiles.slice();
+    if (!set && !ecEntries.length) {
+        showAlert('warning', 'Select a GC data folder with at least one FID/TCD log pair, or at least one EC file.');
         return;
     }
-    // Whether this set already has a GC dataset decides create vs update, so never preview
-    // before the check against Crucible has answered for it.
-    if (gcStatusInFlight) await gcStatusInFlight;
-    if (!gcSetStatus.has(set.datasetName)) await checkSetStatus([set]);
-    const status = gcSetStatus.get(set.datasetName);
-    if (!status) {
-        showAlert('error', 'Could not check this set against Crucible, so it is not uploaded. Use "Retry" in the set card.');
-        return;
-    }
-    if (status?.status === 'uploaded' &&
-        !confirm(`Every file of set ${set.datasetName} is already in Crucible. Update its metadata and sample links anyway?`)) {
-        return;
-    }
-    if (!status && gcUploadedSets.has(set.datasetName) &&
-        !confirm(`Set ${set.datasetName} was already uploaded in this session. Upload it again?`)) {
-        return;
+    let status = null;
+    if (set) {
+        // Whether this set already has a GC dataset decides create vs update, so never preview
+        // before the check against Crucible has answered for it.
+        if (gcStatusInFlight) await gcStatusInFlight;
+        if (!gcSetStatus.has(set.datasetName)) await checkSetStatus([set]);
+        status = gcSetStatus.get(set.datasetName);
+        if (!status) {
+            showAlert('error', 'Could not check this set against Crucible, so it is not uploaded. Use "Retry" in the set card.');
+            return;
+        }
+        if (status.status === 'uploaded' &&
+            !confirm(`Every file of set ${set.datasetName} is already in Crucible. Update its metadata and sample links anyway?`)) {
+            return;
+        }
     }
     // Samples are optional; whichever are given are linked to every dataset of the upload.
     const slots = readMaterialInputs();
 
     const comments = document.getElementById('gc-comments').value.trim();
     const keywords = document.getElementById('gc-keywords').value.split(',').map(s => s.trim()).filter(Boolean);
-    const mpt = gcSelectedMpt;
+    const massFlow = gcMassFlow;
     showAlert('info', 'Reading files and generating preview…');
 
     try {
         const parsers = window.InstrumentParsers;
-        const gcSha = await parsers.computeBlobSha256(set.fidLog.file);
-        const ecSha = mpt ? await parsers.computeBlobSha256(mpt) : null;
+        const gcSha = set ? await parsers.computeBlobSha256(set.fidLog.file) : null;
+        const ecShas = [];
+        for (const entry of ecEntries) ecShas.push(await parsers.computeBlobSha256(entry.file));
+        const mfSha = massFlow ? await parsers.computeBlobSha256(massFlow.file) : null;
 
-        const gcParse = await parsers.parseFilesForPreview([set.fidLog.file, set.tcdLog.file], GC_INGESTORS.log);
-        const gcPacket = gcParse.packet;
-        // Each log proposes its own stem ("<set>_FID" / "<set>_TCD") as the dataset name; the
-        // set name replaces both, so that difference is not a real collision.
-        gcParse.collisions = (gcParse.collisions || []).filter(c => c.field !== 'dataset_name');
-        gcPacket.dataset_fields.dataset_name = set.datasetName;
-        gcPacket.dataset_fields.data_format = null;
-        // The browser's log summary goes under its own key: values already on the record
-        // win when ingestion merges, so the ingestor must be the only writer of FID/TCD.
-        const logPreview = {};
-        for (const detector of gcPacket.keywords || []) {
-            if (gcPacket.scientific_metadata[detector] && typeof gcPacket.scientific_metadata[detector] === 'object') {
-                logPreview[detector] = gcPacket.scientific_metadata[detector];
-                delete gcPacket.scientific_metadata[detector];
-            }
-        }
-        if (Object.keys(logPreview).length) gcPacket.scientific_metadata.log_preview = logPreview;
-        gcPacket.scientific_metadata.gc_set = {
-            fid_log: set.fidLog.name,
-            tcd_log: set.tcdLog.name,
-            // Identifies the (append-only) log across uploads; dataset names can repeat.
-            first_run: set.runs[0] || null,
-            control_files: set.controlFiles.map(c => c.name),
-            chromatogram_count: set.ascFiles.length,
-            run_count: set.runs.length,
-            missing_chromatograms: set.missingAsc,
-        };
+        const gcParse = set ? await parsers.parseFilesForPreview([set.fidLog.file, set.tcdLog.file], GC_INGESTORS.log) : null;
+        const gcPacket = gcParse ? gcParse.packet : null;
+        if (gcPacket) prepareGcPacket(gcParse, set);
 
-        let ecParse = null;
-        if (mpt) {
-            ecParse = await parsers.parseFilesForPreview([mpt], GC_INGESTORS.mpt);
+        // The EC files were parsed when chosen. The "Couples with GC" choice is recorded on each
+        // dataset (gc_coupled) with a keyword, so analysis can find the runs to pair itself.
+        const ecParses = ecEntries.map(entry => {
+            const parse = structuredClone(entry.parse);
+            parse.packet.scientific_metadata[GC_COUPLED_KEY] = entry.coupled;
+            if (entry.coupled) parse.packet.keywords = [...(parse.packet.keywords || []), GC_COUPLED_KEYWORD];
+            return parse;
+        });
+
+        let mfPacket = null;
+        if (massFlow) {
+            mfPacket = structuredClone(massFlow.packet);
+            const roles = readMassFlowRoles();
+            if (Object.keys(roles).length) mfPacket.scientific_metadata[parsers.MASS_FLOW_ROLES_KEY] = roles;
         }
 
         const prepareRes = await api('/b30-gc-ec/api/prepare-preview', 'POST', {
             // A set found by the status check updates its existing GC dataset.
             gc_dsid: status?.gc_dsid || null,
             // Lets the backend find the set's GC dataset itself if the page's status is stale.
-            set_name: set.datasetName,
-            first_run: set.runs[0] || null,
+            set_name: set ? set.datasetName : null,
+            first_run: set ? set.runs[0] || null : null,
             // The run's first injection picks the calibration that was in force.
-            gc_timestamp: gcPacket.dataset_fields.timestamp || null,
+            gc_timestamp: gcPacket ? gcPacket.dataset_fields.timestamp || null : null,
             gc_sha256: gcSha,
-            ec_sha256: ecSha,
-            ec_filename: mpt ? mpt.name : null,
+            ecs: ecEntries.map((entry, i) => ({ sha256: ecShas[i], filename: entry.file.name })),
+            mf_sha256: mfSha,
+            mf_filename: massFlow ? massFlow.file.name : null,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
 
-        applyUserInputs(gcPacket, prepareRes, comments, keywords);
-        if (ecParse) applyUserInputs(ecParse.packet, prepareRes, comments, keywords);
+        if (gcPacket) applyUserInputs(gcPacket, prepareRes, comments, keywords);
+        for (const parse of ecParses) applyUserInputs(parse.packet, prepareRes, comments, keywords);
+        if (mfPacket) applyUserInputs(mfPacket, prepareRes, comments, keywords);
 
         renderPreviewModal({
             set,
-            mpt,
-            gc: { ...gcParse, prep: prepareRes.gc },
-            ec: ecParse ? { ...ecParse, prep: prepareRes.ec } : null,
+            ecEntries,
+            gc: gcParse ? { ...gcParse, prep: prepareRes.gc } : null,
+            ecs: ecParses.map((parse, i) => ({ ...parse, prep: prepareRes.ecs[i] })),
+            mf: mfPacket ? {
+                packet: mfPacket,
+                collisions: [],
+                per_file: [{ file: massFlow.file.name, ingestion_class: GC_INGESTORS.massflow }],
+                skipped: [],
+                prep: prepareRes.mf,
+            } : null,
+            massFlow,
             prepareRes,
             slots,
         });
@@ -615,9 +810,9 @@ async function startPreviewAndUpload() {
     }
 }
 
-// Set from the linked samples, not edited in the preview.
+// Set from the linked samples and the page's choices, not edited in the preview.
 function isMaterialKey(key) {
-    return key.startsWith('sample_roles');
+    return key.startsWith('sample_roles') || key.startsWith('mass_flow_roles') || key === GC_COUPLED_KEY;
 }
 
 function renderPacketSection(prefix, title, part) {
@@ -693,19 +888,92 @@ function renderPacketSection(prefix, title, part) {
     return html;
 }
 
+// The loaded default parameters, laid out like the Default Dataset tab. Sample fields show the
+// sample linked to that slot in this upload (set on the Entry tab); the rest are editable here.
+function renderDefaultParameters(prepareRes) {
+    const values = gcDefaultParameters.parameters || {};
+    const resolved = prepareRes.resolved_materials || {};
+    const inputStyle = 'width:100%; padding:5px; border:1px solid #cbd5e0; border-radius:4px;';
+    let html = `<h3 style="margin:16px 0 6px; color:#1a365d;">Default parameters: ${escapeHtml(gcDefaultParameters.dataset_name)}</h3>
+        <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved with every dataset as default_parameters.</p>`;
+    for (const section of DEFAULT_DATASET_SECTIONS) {
+        const given = (section.key ? values[section.key] : values) || {};
+        if (!section.continues) html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
+        html += '<div class="params-grid">';
+        for (const field of section.fields) {
+            const id = `dp_${section.key || 'top'}_${field.key}`;
+            let control;
+            if (field.type === 'sample') {
+                const sample = resolved[field.slot];
+                control = `<input type="text" readonly value="${escapeHtml(sample ? `${sample.sample_name} (${sample.sample_mfid})` : 'not set')}" style="${inputStyle} background:#edf2f7; cursor:not-allowed;">`;
+            } else if (field.type === 'select') {
+                const current = given[field.key] || '';
+                const options = [...field.options, ...(current && !field.options.includes(current) ? [current] : [])];
+                const onchange = !section.key ? ' onchange="dpUpdateVisibility()"' : '';
+                control = `<select id="${id}"${onchange} style="${inputStyle}"><option value="">Select…</option>${options.map(o =>
+                    `<option value="${escapeHtml(o)}"${o === current ? ' selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+            } else {
+                control = `<input type="text" id="${id}" value="${escapeHtml(given[field.key] || '')}" placeholder="${escapeHtml(field.placeholder || '')}" style="${inputStyle}">`;
+            }
+            const requires = field.requires
+                ? ` data-requires-field="${escapeHtml(field.requires.field)}" data-requires-value="${escapeHtml(field.requires.value)}"` : '';
+            html += `<div class="form-group${field.type === 'sample' ? ' span-2' : ''}"${requires}><label>${escapeHtml(field.label)}</label>${control}</div>`;
+        }
+        html += '</div>';
+    }
+    return html;
+}
+
+// Same rule as the Default Dataset tab, within the preview.
+function dpUpdateVisibility() {
+    for (const wrapper of document.querySelectorAll('.preview-container [data-requires-field]')) {
+        const control = document.getElementById(`dp_top_${wrapper.dataset.requiresField}`);
+        wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
+    }
+}
+
+// The preview's (possibly edited) default parameters, shaped like the default dataset's metadata.
+function collectDefaultParameters() {
+    const params = {};
+    for (const section of DEFAULT_DATASET_SECTIONS) {
+        const found = {};
+        for (const field of section.fields) {
+            if (field.type === 'sample') continue;
+            const input = document.getElementById(`dp_${section.key || 'top'}_${field.key}`);
+            const value = input?.value.trim();
+            if (value && !input.closest('[data-requires-field]')?.classList.contains('hidden')) found[field.key] = value;
+        }
+        if (section.key) {
+            if (Object.keys(found).length) params[section.key] = found;
+        } else {
+            Object.assign(params, found);
+        }
+    }
+    return params;
+}
+
 function renderPreviewModal(opts) {
-    const { set, mpt, gc, ec, prepareRes } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes } = opts;
     let html = '<div class="preview-container" style="font-size:13px;">';
 
     html += '<div style="background:#f7fafc; padding:10px; border-radius:4px; border:1px solid #e2e8f0;">';
-    html += `<strong>GC set:</strong> ${escapeHtml(set.datasetName)} — ${escapeHtml(set.fidLog.name)}, ${escapeHtml(set.tcdLog.name)}, `;
-    html += `${set.controlFiles.length} control file(s), ${set.ascFiles.length} chromatogram(s)<br>`;
-    html += mpt ? `<strong>EC file:</strong> ${escapeHtml(mpt.name)}` : '<strong>EC file:</strong> none';
-    html += '<br><strong>Datasets:</strong> a GC-EC parent with the GC dataset' + (mpt ? ' and the EC dataset' : '') + ' as children';
-    const cal = prepareRes.calibration;
-    html += '<br><strong>GC calibration:</strong> ' + (cal
-        ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), the latest before this run`
-        : '<em>none found from before this run</em>');
+    html += set
+        ? `<strong>GC set:</strong> ${escapeHtml(set.datasetName)} — ${escapeHtml(set.fidLog.name)}, ${escapeHtml(set.tcdLog.name)}, ${set.controlFiles.length} control file(s), ${set.ascFiles.length} chromatogram(s)<br>`
+        : '<strong>GC set:</strong> none (no GC files in this upload)<br>';
+    html += '<strong>EC files:</strong> ' + (ecEntries.length
+        ? ecEntries.map(e => `${escapeHtml(e.file.name)} (${e.coupled ? 'couples with GC' : 'not coupled with GC'})`).join(', ')
+        : 'none');
+    html += massFlow ? `<br><strong>Mass flow file:</strong> ${escapeHtml(massFlow.file.name)}` : '<br><strong>Mass flow file:</strong> none';
+    const children = [...(set ? ['the GC dataset'] : []),
+        ...ecEntries.map((e, i) => (ecEntries.length > 1 ? `EC dataset ${i + 1}` : 'the EC dataset')),
+        ...(massFlow ? ['the mass flow dataset'] : [])];
+    html += `<br><strong>Datasets:</strong> a GC-EC parent with ${children.join(', ')} as children`;
+    if (set) {
+        const cal = prepareRes.calibration;
+        html += '<br><strong>GC calibration:</strong> ' + (cal
+            ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), the latest before this run`
+            : '<em>none found from before this run</em>');
+    }
     html += '<br><strong>Linked samples (all datasets):</strong> ';
     const r = prepareRes.resolved_materials || {};
     const linked = Object.entries(r).map(([role, sample]) =>
@@ -714,13 +982,17 @@ function renderPreviewModal(opts) {
     if (gcDefaultParameters) {
         html += `<br><strong>Default parameters:</strong> ${escapeHtml(gcDefaultParameters.dataset_name)} (<code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>)`;
     }
-    if (set.warnings.length) {
+    if (set && set.warnings.length) {
         html += `<div class="alert alert-warning" style="margin-top:8px;">${set.warnings.map(w => escapeHtml(w)).join('<br>')}</div>`;
     }
     html += '</div>';
 
-    html += renderPacketSection('gc', 'GC dataset', gc);
-    if (ec) html += renderPacketSection('ec', 'EC dataset', ec);
+    if (gcDefaultParameters) html += renderDefaultParameters(prepareRes);
+    if (gc) html += renderPacketSection('gc', 'GC dataset', gc);
+    ecs.forEach((ec, i) => {
+        html += renderPacketSection(`ec${i}`, `EC dataset: ${ec.packet.dataset_fields.dataset_name}`, ec);
+    });
+    if (mf) html += renderPacketSection('mf', 'Mass flow dataset', mf);
     html += '</div>';
 
     const modalEl = document.querySelector('.modal');
@@ -747,10 +1019,18 @@ function renderPreviewModal(opts) {
 
     showModal('Preview & Confirm Upload', html, async () => {
         restoreModalStyle();
-        collectPacketEdits('gc', gc);
-        if (ec) collectPacketEdits('ec', ec);
+        const defaultParams = gcDefaultParameters ? collectDefaultParameters() : null;
+        for (const part of [gc, ...ecs, mf]) {
+            if (!part || !defaultParams) continue;
+            if (Object.keys(defaultParams).length) part.packet.scientific_metadata.default_parameters = defaultParams;
+            else delete part.packet.scientific_metadata.default_parameters;
+        }
+        if (gc) collectPacketEdits('gc', gc);
+        ecs.forEach((ec, i) => collectPacketEdits(`ec${i}`, ec));
+        if (mf) collectPacketEdits('mf', mf);
         await executeConfirmAndUpload(opts);
     }, 'Confirm & Upload');
+    if (gcDefaultParameters) dpUpdateVisibility();
 }
 
 function restoreModalStyle() {
@@ -1055,7 +1335,10 @@ async function setStatusPayload(set, gcDsid) {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { set, mpt, gc, ec, prepareRes, slots } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots } = opts;
+    // What the upload is called in messages and on its QR label: the parent's name, which the
+    // server takes from the GC dataset, or the first EC dataset without GC (as edited in the preview).
+    const uploadName = (gc || ecs[0]).packet.dataset_fields.dataset_name;
 
     const progressSection = document.getElementById('section-progress');
     const progressEl = document.getElementById('gc-upload-progress');
@@ -1069,7 +1352,7 @@ async function executeConfirmAndUpload(opts) {
     resultEl.innerHTML = '';
     const progressCtrl = renderSingleUploadProgress(progressEl, {
         label: 'Preparing Datasets',
-        detail: 'Creating/updating the GC-EC parent, GC and EC dataset records in Crucible...',
+        detail: 'Creating/updating the GC-EC parent and its GC, EC and mass flow dataset records in Crucible...',
     });
 
     gcUploadRunning = true;
@@ -1078,36 +1361,55 @@ async function executeConfirmAndUpload(opts) {
     const failures = [];
     try {
         const confirmRes = await api('/b30-gc-ec/api/confirm-upload', 'POST', {
-            gc: finalizePacket(gc, prepareRes),
-            ec: ec ? finalizePacket(ec, prepareRes) : null,
+            gc: gc ? finalizePacket(gc, prepareRes) : null,
+            ecs: ecs.map(ec => finalizePacket(ec, prepareRes)),
+            mf: mf ? finalizePacket(mf, prepareRes) : null,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
-        const gcMfid = confirmRes.gc.dataset_mfid;
-        const ecMfid = confirmRes.ec?.dataset_mfid || null;
+        const gcMfid = confirmRes.gc?.dataset_mfid || null;
+        const mfMfid = confirmRes.mf?.dataset_mfid || null;
 
         // What the GC dataset holds right now decides, per file, skip / replace / upload.
-        progressCtrl.update({ label: 'Comparing with Crucible', detail: 'Checking which files are already stored...' });
-        const statusRes = await api('/b30-gc-ec/api/set-status', 'POST', { sets: [await setStatusPayload(set, gcMfid)] });
-        const fileStates = (statusRes.sets?.[0]?.files) || {};
+        let fileStates = {};
+        if (set) {
+            progressCtrl.update({ label: 'Comparing with Crucible', detail: 'Checking which files are already stored...' });
+            const statusRes = await api('/b30-gc-ec/api/set-status', 'POST', { sets: [await setStatusPayload(set, gcMfid)] });
+            fileStates = (statusRes.sets?.[0]?.files) || {};
+        }
         const stateOf = (file) => fileStates[file.name] || { state: 'new' };
-        const allGc = gcSetInputs(set).map(i => i.file);
+        const allGc = set ? gcSetInputs(set).map(i => i.file) : [];
         const gcToSend = allGc.filter(f => stateOf(f).state !== 'stored');
         const replaced = gcToSend.filter(f => stateOf(f).state === 'changed');
         const conToSend = gcToSend.filter(f => gcExt(f.name) === 'con');
         const otherToSend = gcToSend.filter(f => gcExt(f.name) !== 'con');
-        // prepare-preview found the EC file's state in a reused EC dataset: skip it when stored,
+        // prepare-preview found each EC file's state in a reused EC dataset: skip it when stored,
         // replace it when its content changed; otherwise fall back to the stored file names.
-        const ecFile = prepareRes.ec?.file || null;
-        const ecExisting = new Set(confirmRes.ec?.existing_filenames || []);
-        const mptStored = ecFile ? ecFile.state === 'stored' : (mpt && ecExisting.has(mpt.name));
-        const mptToUpload = mpt && ecMfid && !mptStored ? [mpt] : [];
-        const mptReplace = ecFile && ecFile.state === 'changed' && ecFile.file_mfid && ecFile.etag
-            ? { fileMfid: ecFile.file_mfid, etag: ecFile.etag } : undefined;
+        const ecItems = ecEntries.map((entry, i) => {
+            const file = prepareRes.ecs[i]?.file || null;
+            const mfid = confirmRes.ecs[i].dataset_mfid;
+            const existing = new Set(confirmRes.ecs[i].existing_filenames || []);
+            const stored = file ? file.state === 'stored' : existing.has(entry.file.name);
+            return {
+                file: entry.file, mfid, prepFile: file, stored,
+                replace: file && file.state === 'changed' && file.file_mfid && file.etag
+                    ? { fileMfid: file.file_mfid, etag: file.etag } : undefined,
+            };
+        });
+        const mptToUpload = ecItems.filter(item => !item.stored);
+        // The mass flow file is handled the same way, in its own dataset.
+        const mfFile = prepareRes.mf?.file || null;
+        const mfExisting = new Set(confirmRes.mf?.existing_filenames || []);
+        const mfStored = mfFile ? mfFile.state === 'stored' : (massFlow && mfExisting.has(massFlow.file.name));
+        const mfToUpload = massFlow && mfMfid && !mfStored ? [massFlow.file] : [];
+        const mfReplace = mfFile && mfFile.state === 'changed' && mfFile.file_mfid && mfFile.etag
+            ? { fileMfid: mfFile.file_mfid, etag: mfFile.etag } : undefined;
+        const mfIngestion = GC_INGESTORS.massflow
+            ? () => ({ requested: true, ingestionClass: GC_INGESTORS.massflow }) : undefined;
         const skipped = allGc.length - gcToSend.length;
         if (skipped) notes.push(`${skipped} GC file(s) were already stored unchanged and were skipped.`);
         if (replaced.length) notes.push(`${replaced.length} changed file(s) replaced: ${replaced.map(f => f.name).join(', ')}.`);
 
-        const allFiles = [...conToSend, ...otherToSend, ...mptToUpload];
+        const allFiles = [...conToSend, ...otherToSend, ...mptToUpload.map(item => item.file), ...mfToUpload];
         const totalBytes = allFiles.reduce((sum, f) => sum + f.size, 0);
         const uploadedBytes = new Map();
         const onProgress = (file, p) => {
@@ -1137,60 +1439,104 @@ async function executeConfirmAndUpload(opts) {
         };
 
         // 1. All GC files, without ingestion; the queue below requests it in order.
-        const gcResults = collect(await upload.uploadFiles({
-            datasetMfid: gcMfid, files: [...conToSend, ...otherToSend], replaceFor, onProgress,
-        }));
-        // 2. The EC file is in its own dataset, so its ingestion can start right away.
-        if (mptToUpload.length) {
+        if (gcMfid) {
             collect(await upload.uploadFiles({
-                datasetMfid: ecMfid,
-                files: mptToUpload,
-                replaceFor: () => mptReplace,
+                datasetMfid: gcMfid, files: [...conToSend, ...otherToSend], replaceFor, onProgress,
+            }));
+        }
+        // 2. Each EC file is in its own dataset, so its ingestion can start right away.
+        for (const item of mptToUpload) {
+            collect(await upload.uploadFiles({
+                datasetMfid: item.mfid,
+                files: [item.file],
+                replaceFor: () => item.replace,
                 ingestion: () => ({ requested: true, ingestionClass: GC_INGESTORS.mpt }),
+                onProgress,
+            }));
+        }
+
+        if (mfToUpload.length) {
+            collect(await upload.uploadFiles({
+                datasetMfid: mfMfid,
+                files: mfToUpload,
+                replaceFor: () => mfReplace,
+                ingestion: mfIngestion,
                 onProgress,
             }));
         }
 
         // A stored EC file whose ingestion never ran (e.g. the request failed) is requested again;
         // one that is running or has finished is left alone, as for the GC files.
-        const ecIngestion = ecFile?.ingestion;
-        if (mptStored && ecFile?.file_mfid && !(ecIngestion && ecIngestion.current)) {
+        for (const item of ecItems) {
+            const ingestion = item.prepFile?.ingestion;
+            if (!item.stored || !item.prepFile?.file_mfid || (ingestion && ingestion.current)) continue;
             try {
-                await upload.requestIngestion({ datasetMfid: ecMfid, fileMfid: ecFile.file_mfid, ingestionClass: GC_INGESTORS.mpt });
-                notes.push(`${mpt.name}: ingestion requested again (it had not run).`);
+                await upload.requestIngestion({ datasetMfid: item.mfid, fileMfid: item.prepFile.file_mfid, ingestionClass: GC_INGESTORS.mpt });
+                notes.push(`${item.file.name}: ingestion requested again (it had not run).`);
             } catch (e) {
-                failures.push(`${mpt.name} (ingestion request): ${e.message}`);
+                failures.push(`${item.file.name} (ingestion request): ${e.message}`);
+            }
+        }
+
+        // Likewise a stored mass flow file, once an ingestor is configured for it.
+        if (mfIngestion && mfStored && mfFile?.file_mfid && !(mfFile.ingestion && mfFile.ingestion.current)) {
+            try {
+                await upload.requestIngestion({ datasetMfid: mfMfid, fileMfid: mfFile.file_mfid, ingestionClass: GC_INGESTORS.massflow });
+                notes.push(`${massFlow.file.name}: ingestion requested again (it had not run).`);
+            } catch (e) {
+                failures.push(`${massFlow.file.name} (ingestion request): ${e.message}`);
             }
         }
 
         // 3. Ingestion, in order, from Crucible's current state of the dataset.
-        progressCtrl.update({ label: 'Starting ingestion', detail: 'Reading the ingestion state from Crucible...' });
-        const ingestion = await runSetIngestion(set, gcMfid, progressCtrl);
-        notes.push(...ingestion.notes);
+        if (set) {
+            progressCtrl.update({ label: 'Starting ingestion', detail: 'Reading the ingestion state from Crucible...' });
+            const ingestion = await runSetIngestion(set, gcMfid, progressCtrl);
+            notes.push(...ingestion.notes);
+        }
 
         progressCtrl.hideNotice();
         const link = (label, result) => `<a href="${escapeHtml(result.hub_url)}" target="_blank" style="font-weight:700; color:#1a365d; text-decoration:underline;">${label} ${escapeHtml(result.dataset_mfid)} &rarr;</a>`;
-        const links = [link('GC-EC parent dataset', confirmRes.parent), link('GC dataset', confirmRes.gc)];
-        if (ecMfid) links.push(link('EC dataset', confirmRes.ec));
+        const links = [link('GC-EC parent dataset', confirmRes.parent)];
+        if (confirmRes.gc) links.push(link('GC dataset', confirmRes.gc));
+        confirmRes.ecs.forEach((ec, i) => links.push(link(`EC dataset ${ecEntries[i].file.name}`, ec)));
+        if (mfMfid) links.push(link('Mass flow dataset', confirmRes.mf));
         if (confirmRes.calibration && !confirmRes.calibration_warning) links.push(link('Linked GC calibration', confirmRes.calibration));
         if (confirmRes.calibration_warning) notes.push(confirmRes.calibration_warning);
         const notesHtml = notes.length ? `<div style="margin-top:6px; font-size:12px;">${notes.map(n => escapeHtml(n)).join('<br>')}</div>` : '';
         if (failures.length) {
             progressCtrl.update({ label: 'Upload finished with errors', detail: `${failures.length} problem(s)`, percent: 100 });
             resultEl.innerHTML = `<div class="alert alert-error" style="margin-top:10px;">
-                <strong>Set ${escapeHtml(set.datasetName)}: ${failures.length} problem(s).</strong> Run the upload again to retry; stored files are skipped.<br>
+                <strong>${escapeHtml(uploadName)}: ${failures.length} problem(s).</strong> Run the upload again to retry; stored files are skipped.<br>
                 ${failures.map(f => escapeHtml(f)).join('<br>')}<br>${links.join('<br>')}${notesHtml}</div>`;
-            showAlert('error', `Upload of set ${set.datasetName} finished with errors`);
+            showAlert('error', `Upload of ${uploadName} finished with errors`);
             return;
         }
-        progressCtrl.update({ label: 'Upload Complete', detail: `Set ${set.datasetName} uploaded`, percent: 100, isDone: true });
+        progressCtrl.update({ label: 'Upload Complete', detail: `${uploadName} uploaded`, percent: 100, isDone: true });
+        // The QR print button only exists on success; it prints the GC-EC parent's MFID.
+        const parentPrintItem = { mfid: confirmRes.parent.dataset_mfid, name: uploadName };
         resultEl.innerHTML = `<div class="alert alert-success" style="margin-top:10px;">
-            <strong>Set ${escapeHtml(set.datasetName)} uploaded.</strong><br>${links.join('<br>')}${notesHtml}</div>`;
-        showAlert('success', `Upload complete for set ${set.datasetName}`, { linkUrl: confirmRes.parent.hub_url || hubDatasetUrl(confirmRes.parent.dataset_mfid) });
-        gcUploadedSets.set(set.datasetName, confirmRes);
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;">
+                <strong>${escapeHtml(uploadName)} uploaded.</strong>
+                <div class="input-row" style="margin:0;">
+                    <select id="gc-parent-printer" class="ec-printer-select"><option value="">Loading printers…</option></select>
+                    <button type="button" class="btn btn-primary" id="gc-parent-print">Print QR Code</button>
+                </div>
+            </div>
+            ${links.join('<br>')}${notesHtml}</div>`;
+        populatePrinterSelect('gc-parent-printer');
+        document.getElementById('gc-parent-print').addEventListener('click',
+            () => ecPrint('gc-parent-printer', 'gc-parent-print', parentPrintItem));
+        showAlert('success', `Upload complete for ${uploadName}`, { linkUrl: confirmRes.parent.hub_url || hubDatasetUrl(confirmRes.parent.dataset_mfid) });
         gcUploadRunning = false;
-        await checkSetStatus([set]);
-        offerNextSet();
+        if (set) {
+            gcUploadedSets.set(set.datasetName, confirmRes);
+            await checkSetStatus([set]);
+            offerNextSet();
+        } else {
+            // An EC-only upload has no set to move on from; start the next one fresh.
+            resetPerSetInputs();
+        }
     } catch (e) {
         progressCtrl.hideNotice();
         progressEl.innerHTML = `<div class="alert alert-error">Upload failed: ${escapeHtml(e.message)}</div>`;
@@ -1212,13 +1558,13 @@ function offerNextSet() {
     showModal(
         'Continue with the next GC set?',
         `<p>${remaining} set(s) in this folder are not uploaded yet. Continue with <strong>${escapeHtml(nextName)}</strong>?</p>
-         <p class="help-text">The samples and the EC file are cleared for the next set. Keywords and comments are kept.</p>`,
+         <p class="help-text">The samples and the EC and mass flow files are cleared for the next set. Keywords and comments are kept.</p>`,
         () => {
             gcSetIndex = next;
             resetPerSetInputs();
             renderGcPlan();
-            document.getElementById('section-sample')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-            showAlert('info', `Set ${nextName} selected. Enter its samples and EC file, then upload.`);
+            document.getElementById('section-materials')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            showAlert('info', `Set ${nextName} selected. Enter its samples and EC and mass flow files, then upload.`);
         },
         'Continue',
     );
@@ -1226,5 +1572,6 @@ function offerNextSet() {
 
 function resetPerSetInputs() {
     resetSampleSlots();
-    clearSelectedMpt();
+    clearEcFiles();
+    clearSelectedMassFlow();
 }

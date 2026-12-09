@@ -1,8 +1,10 @@
-"""B30 GC-EC tool plugin: one GC set per upload plus an optional Bio-Logic EC-Lab (.mpt) file.
+"""B30 GC-EC tool plugin: an optional GC set per upload plus optional EC and mass flow files.
 
-Each upload is a GC-EC parent dataset with two children: a GC dataset holding one GC set
-(FID/TCD logs, control file, chromatograms) found in a folder, and an optional EC dataset
-holding the .mpt. All three are linked to the upload's optional samples (SAMPLE_SLOTS), whose
+Each upload is a GC-EC parent dataset with children: an optional GC dataset holding one GC set
+(FID/TCD logs, control file, chromatograms) found in a folder, any number of EC datasets (one
+per Bio-Logic EC-Lab .mpt, flagged gc_coupled when the run is to be paired with the GC data),
+and an optional mass flow dataset holding the LabVIEW mass flow
+controller .txt. All are linked to the upload's optional samples (SAMPLE_SLOTS), whose
 roles are recorded as sample_roles. The sample tabs reuse the electrochemistry sample creator
 (tools/electrolyte); the default-parameters dataset is defined by DEFAULT_DATASET_SECTIONS.
 """
@@ -43,11 +45,15 @@ URL_PREFIX = "/b30-gc-ec"
 ENDPOINT = "b30_gc_ec.page"
 NAV_LABEL = "B30 GC-EC"
 CARD_TITLE = "B30 GC / Electrochemistry Upload"
-CARD_DESCRIPTION = "Upload one GC set (FID/TCD logs, control file, chromatograms) from a folder plus an optional Bio-Logic EC-Lab (.mpt) file, grouped under a GC-EC parent dataset and linked to the electrode/electrolyte samples."
+CARD_DESCRIPTION = "Upload one GC set (FID/TCD logs, control file, chromatograms) from a folder and/or Bio-Logic EC-Lab (.mpt) files (each flagged as coupled with the GC data or not) and an optional LabVIEW mass flow (.txt) file, grouped under a GC-EC parent dataset and linked to the electrode/electrolyte samples."
 INSTRUMENT_ID = "gc-b30-001"
 INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
 INGESTOR = ""
 UI_MODE = "preview"
+# The mass flow .txt is uploaded without ingestion until crucible-ingestion has an ingestor for
+# it. To request one, set GC_INGESTORS.massflow in static/js/b30_gc_ec.js; nothing on the
+# server changes.
+MASS_FLOW_MEASUREMENT = "Mass Flow"
 POST_PROCESSING = []
 # Optional samples of an upload: (role, label). The form field is "<role>_sample_mfid"; the role
 # is recorded in sample_roles. Crucible links carry no role, and two electrodes share a type.
@@ -129,20 +135,25 @@ def _clean(data: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _existing_ec_child(gc_dsid: str, ec_filename: str, project_id: str) -> str | None:
-    """The EC dataset next to the GC dataset under its GC-EC parent, if it is empty or holds
-    a file named ec_filename (an earlier, possibly interrupted, upload of this set)."""
-    parent = _existing_parent([gc_dsid], project_id)
+def _existing_child(anchor_dsid: str | None, filename: str, project_id: str, is_mass_flow: bool,
+                    claimed: frozenset[str] | set[str] = frozenset()) -> str | None:
+    """The EC (or, with is_mass_flow, the mass flow) dataset next to the anchor dataset (the GC
+    dataset, or another reused dataset of the upload) under its GC-EC parent, if it is empty or
+    holds a file named filename (an earlier, possibly interrupted, upload). Datasets in claimed
+    already belong to another file of this upload."""
+    parent = _existing_parent([anchor_dsid], project_id) if anchor_dsid else None
     if not parent:
         return None
     candidates = []
     for child in cruc_client.datasets.list_children(parent, limit=None) or []:
         child_proj = child.get("project_id") or (child.get("project") or {}).get("project_id")
-        if (child.get("unique_id") == gc_dsid or child_proj != project_id
-                or child.get("measurement") in (GC_MEASUREMENT, PARENT_MEASUREMENT)):
+        measurement = child.get("measurement")
+        if (child.get("unique_id") in (anchor_dsid, *claimed) or child_proj != project_id
+                or measurement in (GC_MEASUREMENT, PARENT_MEASUREMENT)
+                or (measurement == MASS_FLOW_MEASUREMENT) != is_mass_flow):
             continue
         names = [f.get("filename") for f in cruc_client.datasets.list_files(child["unique_id"]) or []]
-        if ec_filename in names:
+        if filename in names:
             return child["unique_id"]
         if not names:
             candidates.append(child["unique_id"])
@@ -179,10 +190,12 @@ def _gc_dataset_problem(dsid: str, project_id: str) -> str | None:
 
 @b30_gc_ec_bp.route("/api/prepare-preview", methods=["POST"])
 def prepare_preview():
-    """Resolve the optional material samples and existing GC/EC datasets. Strictly read-only.
+    """Resolve the optional material samples and existing GC/EC/mass flow datasets. Strictly read-only.
 
-    One upload is one GC set (one dataset) plus an optional EC (.mpt) dataset. A retried
-    upload reuses its datasets, matched by the SHA-256 of the FID log and of the .mpt.
+    One upload is an optional GC set (one dataset), any number of EC (.mpt) datasets (one per
+    file, "ecs") and an optional mass flow (.txt) dataset; it needs a GC set or an EC file. A
+    retried upload reuses its datasets, matched by the SHA-256 of the FID log, of each .mpt and of
+    the mass flow file.
     """
     user, err = require_logged_in_user()
     if err:
@@ -209,22 +222,23 @@ def prepare_preview():
         }
 
     gc_sha256 = _clean(data, "gc_sha256")
-    ec_sha256 = _clean(data, "ec_sha256")
     known_gc_dsid = _clean(data, "gc_dsid")
-    if not gc_sha256 and not known_gc_dsid:
-        return jsonify({"error": "gc_sha256 or gc_dsid is required"}), 400
+    ec_inputs = _ec_inputs(data)
+    if not gc_sha256 and not known_gc_dsid and not ec_inputs:
+        return jsonify({"error": "gc_sha256, gc_dsid or an EC file is required"}), 400
     if known_gc_dsid:
         # The set-status check already found this set's GC dataset (an update of a set).
         problem = _gc_dataset_problem(known_gc_dsid, user["selected_project"])
         if problem:
             return jsonify({"error": problem}), 400
     valid_dsids = existing_user_project_dsids(user["orcid"], user["selected_project"])
+    gc_dsid, gc_reused = None, False
     if known_gc_dsid:
         gc_dsid, gc_reused = known_gc_dsid, True
-    else:
+    elif gc_sha256:
         gc_dsid, gc_reused = resolve_dsid_for_sha256(gc_sha256, valid_dsids)
     set_name, first_run = _clean(data, "set_name"), _clean(data, "first_run")
-    if not gc_reused and set_name and first_run:
+    if gc_sha256 and not gc_reused and set_name and first_run:
         # A grown (append-only) log no longer matches by hash; the set's GC dataset is the
         # one with its name and first run, so an update never creates a second GC dataset.
         try:
@@ -234,21 +248,43 @@ def prepare_preview():
             return jsonify({"error": f"Failed checking for this set's GC dataset: {e}"}), 502
         if existing:
             gc_dsid, gc_reused = existing["unique_id"], True
-    ec_dsid, ec_reused = resolve_dsid_for_sha256(ec_sha256, valid_dsids) if ec_sha256 else (None, False)
-    if gc_reused and ec_reused and gc_dsid == ec_dsid:
-        # A dataset from the earlier combined upload holds both files. GC and EC must be
-        # separate datasets, so start both fresh rather than merging them into it.
-        gc_dsid, gc_reused, ec_dsid, ec_reused = None, False, None, False
-    ec_filename = _clean(data, "ec_filename")
-    if ec_sha256 and not ec_reused and gc_reused and ec_filename:
-        # An interrupted upload can leave the set's EC dataset without its file, so the hash
-        # finds nothing; reuse the EC child of the set's parent instead of adding another.
+
+    ecs = [{"dsid": None, "reused_dataset": False, "file": None} for _ in ec_inputs]
+    for ec, item in zip(ec_inputs, ecs):
+        item["dsid"], item["reused_dataset"] = resolve_dsid_for_sha256(ec["sha256"], valid_dsids)
+        if gc_reused and item["reused_dataset"] and gc_dsid == item["dsid"]:
+            # A dataset from the earlier combined upload holds both files. GC and EC must be
+            # separate datasets, so start both fresh rather than merging them into it.
+            gc_dsid, gc_reused = None, False
+            item["dsid"], item["reused_dataset"] = None, False
+    # Datasets found by hash belong to their file; the fallback below must not hand them out again.
+    claimed = {item["dsid"] for item in ecs if item["dsid"]}
+    for ec, item in zip(ec_inputs, ecs):
+        anchor = gc_dsid if gc_reused else next((i["dsid"] for i in ecs if i["reused_dataset"]), None)
+        if not item["reused_dataset"] and anchor and ec["filename"]:
+            # An interrupted upload can leave the set's EC dataset without its file, so the hash
+            # finds nothing; reuse the EC child of the set's parent instead of adding another.
+            try:
+                item["dsid"] = _existing_child(anchor, ec["filename"], user["selected_project"],
+                                               is_mass_flow=False, claimed=claimed)
+            except Exception as e:
+                return jsonify({"error": f"Failed checking for this set's EC dataset: {e}"}), 502
+            item["reused_dataset"] = bool(item["dsid"])
+            if item["dsid"]:
+                claimed.add(item["dsid"])
+        item["file"] = (_file_state(item["dsid"], ec["filename"], ec["sha256"])
+                        if item["reused_dataset"] and ec["filename"] else None)
+
+    mf_sha256, mf_filename = _clean(data, "mf_sha256"), _clean(data, "mf_filename")
+    mf_dsid, mf_reused = resolve_dsid_for_sha256(mf_sha256, valid_dsids) if mf_sha256 else (None, False)
+    mf_anchor = gc_dsid if gc_reused else next((i["dsid"] for i in ecs if i["reused_dataset"]), None)
+    if mf_sha256 and not mf_reused and mf_anchor and mf_filename:
         try:
-            ec_dsid = _existing_ec_child(gc_dsid, ec_filename, user["selected_project"])
+            mf_dsid = _existing_child(mf_anchor, mf_filename, user["selected_project"], is_mass_flow=True)
         except Exception as e:
-            return jsonify({"error": f"Failed checking for this set's EC dataset: {e}"}), 502
-        ec_reused = bool(ec_dsid)
-    ec_file = _file_state(ec_dsid, ec_filename, ec_sha256) if ec_reused and ec_filename else None
+            return jsonify({"error": f"Failed checking for this set's mass flow dataset: {e}"}), 502
+        mf_reused = bool(mf_dsid)
+    mf_file = _file_state(mf_dsid, mf_filename, mf_sha256) if mf_reused and mf_filename else None
 
     try:
         calibration = _calibration_summary(_calibration_for(data.get("gc_timestamp")))
@@ -258,10 +294,25 @@ def prepare_preview():
 
     return jsonify({
         "calibration": calibration,
-        "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused},
-        "ec": {"dsid": ec_dsid, "reused_dataset": ec_reused, "file": ec_file} if ec_sha256 else None,
+        "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused} if (gc_sha256 or known_gc_dsid) else None,
+        # One entry per EC file, in the order given; "ec" is the first, for single-file callers.
+        "ecs": ecs,
+        "ec": ecs[0] if ecs else None,
+        "mf": {"dsid": mf_dsid, "reused_dataset": mf_reused, "file": mf_file} if mf_sha256 else None,
         "resolved_materials": resolved_materials,
     }), 200
+
+
+def _ec_inputs(data: dict) -> list[dict]:
+    """The EC files of a request: "ecs" ([{sha256, filename}]), or the single ec_sha256/ec_filename."""
+    raw = data.get("ecs")
+    if raw is None:
+        raw = [{"sha256": data.get("ec_sha256"), "filename": data.get("ec_filename")}]
+    inputs = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict) and _clean(item, "sha256"):
+            inputs.append({"sha256": _clean(item, "sha256"), "filename": _clean(item, "filename")})
+    return inputs
 
 
 def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
@@ -283,8 +334,11 @@ def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
 
 PARENT_MEASUREMENT = "GC-EC Experiment"
 PARENT_DATA_TYPE = "GC-EC Set"
+# App-written flag on each EC dataset: true when the run is to be paired with the GC data (the
+# page presets it for chronopotentiometry/-amperometry; CV and other techniques default to false).
+GC_COUPLED_KEY = "gc_coupled"
 # Upload-level metadata copied from the GC child onto the parent.
-PARENT_METADATA_KEYS = ("sample_roles", "default_parameters_dataset_mfid", "comments", "gc_set")
+PARENT_METADATA_KEYS = ("sample_roles", "default_parameters_dataset_mfid", "default_parameters", "comments", "gc_set")
 
 
 def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_part_of") -> None:
@@ -363,19 +417,35 @@ def _existing_parent(child_mfids: list[str], project_id: str) -> str | None:
     return None
 
 
-def _parent_payload(gc: dict, ec: dict | None, dsid: str | None) -> dict:
-    gc_fields = gc.get("dataset_fields") or {}
-    gc_meta = gc.get("scientific_metadata") or {}
-    meta = {k: gc_meta[k] for k in PARENT_METADATA_KEYS if k in gc_meta}
-    meta["children"] = {"gc": gc_fields.get("dataset_name"), "ec": ((ec or {}).get("dataset_fields") or {}).get("dataset_name")}
-    keywords = list(dict.fromkeys([*(gc.get("keywords") or []), *((ec or {}).get("keywords") or [])]))
+def _parent_payload(gc: dict | None, ecs: list[dict], mf: dict | None, dsid: str | None) -> dict:
+    """The parent takes its name, time and upload-level metadata from the GC dataset, or, for an
+    upload without GC files, from the first EC dataset."""
+    lead = gc or ecs[0]
+    lead_fields = lead.get("dataset_fields") or {}
+    lead_meta = lead.get("scientific_metadata") or {}
+    meta = {k: lead_meta[k] for k in PARENT_METADATA_KEYS if k in lead_meta}
+
+    def names(payloads):
+        return [(p.get("dataset_fields") or {}).get("dataset_name") for p in payloads]
+
+    meta["children"] = {}
+    if gc:
+        meta["children"]["gc"] = names([gc])[0]
+    if ecs:
+        meta["children"]["ec"] = names(ecs)
+        # The EC datasets to pair with the GC data; each also carries gc_coupled itself.
+        meta["children"]["gc_coupled_ec"] = names(
+            [e for e in ecs if (e.get("scientific_metadata") or {}).get(GC_COUPLED_KEY)])
+    if mf:
+        meta["children"]["mass_flow"] = names([mf])[0]
+    keywords = list(dict.fromkeys(k for p in (gc, *ecs, mf) if p for k in p.get("keywords") or []))
     return {
         "dsid": dsid,
         "dataset_fields": {
-            "dataset_name": gc_fields.get("dataset_name"),
+            "dataset_name": lead_fields.get("dataset_name"),
             "measurement": PARENT_MEASUREMENT,
             "data_type": PARENT_DATA_TYPE,
-            "timestamp": gc_fields.get("timestamp"),
+            "timestamp": lead_fields.get("timestamp"),
         },
         "scientific_metadata": meta,
         "keywords": keywords,
@@ -384,21 +454,30 @@ def _parent_payload(gc: dict, ec: dict | None, dsid: str | None) -> dict:
 
 @b30_gc_ec_bp.route("/api/confirm-upload", methods=["POST"])
 def confirm_upload():
-    """Create or update one upload: a GC-EC parent with a GC child and an optional EC child.
+    """Create or update one upload: a GC-EC parent with an optional GC child, EC children (one per file) and an optional mass flow child.
 
-    The parent holds no files; the GC set's files go to the GC child and the .mpt to the
-    EC child. All three datasets are linked to every sample of the upload (SAMPLE_SLOTS).
+    The parent holds no files; the GC set's files go to the GC child, the .mpt to the EC child
+    and the mass flow .txt to the mass flow child. Every dataset is linked to every sample of
+    the upload (SAMPLE_SLOTS).
     """
     user, err = require_logged_in_user()
     if err:
         return err
     data = request.get_json(silent=True) or {}
     gc = data.get("gc")
-    ec = data.get("ec")
-    if not isinstance(gc, dict):
-        return jsonify({"error": "gc is required"}), 400
-    if ec is not None and not isinstance(ec, dict):
-        return jsonify({"error": "ec must be an object"}), 400
+    mf = data.get("mf")
+    # "ecs" is a list of EC dataset payloads; a single "ec" object is accepted as a list of one.
+    ecs = data.get("ecs")
+    if ecs is None:
+        ecs = [data["ec"]] if data.get("ec") is not None else []
+    if gc is not None and not isinstance(gc, dict):
+        return jsonify({"error": "gc must be an object"}), 400
+    if not isinstance(ecs, list) or not all(isinstance(e, dict) for e in ecs):
+        return jsonify({"error": "ecs must be a list of objects"}), 400
+    if mf is not None and not isinstance(mf, dict):
+        return jsonify({"error": "mf must be an object"}), 400
+    if gc is None and not ecs:
+        return jsonify({"error": "gc or at least one EC file is required"}), 400
 
     sample_ids = [_clean(data, field) for _, _, field in MATERIAL_SPECS]
     sample_ids = list(dict.fromkeys(s for s in sample_ids if s))
@@ -411,52 +490,60 @@ def confirm_upload():
         return jsonify({"error": str(e)}), 404
 
     # The calibration is chosen here from the GC dataset's timestamp, not taken from the browser.
-    gc_timestamp = (gc.get("dataset_fields") or {}).get("timestamp")
-    try:
-        calibration = _calibration_for(gc_timestamp)
-    except Exception as e:
-        logger.warning(f"Failed looking up the GC calibration: {e}")
-        calibration = None
+    gc_timestamp = ((gc or {}).get("dataset_fields") or {}).get("timestamp")
+    calibration = None
+    if gc:
+        try:
+            calibration = _calibration_for(gc_timestamp)
+        except Exception as e:
+            logger.warning(f"Failed looking up the GC calibration: {e}")
     if calibration:
         gc = {**gc, "scientific_metadata": {**(gc.get("scientific_metadata") or {}),
                                             CALIBRATION_METADATA_KEY: calibration["unique_id"]}}
 
+    def save_child(payload):
+        dsid, reused = _save_dataset(user, payload)
+        return {
+            "dataset_mfid": dsid,
+            "reused": reused,
+            "hub_url": hub_dataset_url(dsid),
+            # A retry skips files that an earlier attempt already stored.
+            "existing_filenames": list_existing_dataset_filenames(dsid) if reused else [],
+        }
+
     results = {}
+    ec_results = []
     try:
-        for kind, payload in (("gc", gc), ("ec", ec)):
-            if payload is None:
-                continue
-            dsid, reused = _save_dataset(user, payload)
-            results[kind] = {
-                "dataset_mfid": dsid,
-                "reused": reused,
-                "hub_url": hub_dataset_url(dsid),
-                # A retry skips files that an earlier attempt already stored.
-                "existing_filenames": list_existing_dataset_filenames(dsid) if reused else [],
-            }
-        reused_children = [r["dataset_mfid"] for r in results.values() if r["reused"]]
+        if gc:
+            results["gc"] = save_child(gc)
+        ec_results = [save_child(payload) for payload in ecs]
+        if mf:
+            results["mf"] = save_child(mf)
+        children = [*results.values(), *ec_results]
+        reused_children = [r["dataset_mfid"] for r in children if r["reused"]]
         parent_dsid = _existing_parent(reused_children, user["selected_project"]) if reused_children else None
-        parent_mfid, parent_reused = _save_dataset(user, _parent_payload(gc, ec, parent_dsid))
+        parent_mfid, parent_reused = _save_dataset(user, _parent_payload(gc, ecs, mf, parent_dsid))
         results["parent"] = {"dataset_mfid": parent_mfid, "reused": parent_reused, "hub_url": hub_dataset_url(parent_mfid)}
     except CrossProjectError as e:
         return jsonify({"error": str(e)}), 403
     except Exception as e:
-        return jsonify({"error": f"Failed saving dataset: {e}", "datasets": results}), 500
+        return jsonify({"error": f"Failed saving dataset: {e}", "datasets": {**results, "ecs": ec_results}}), 500
 
-    for result in results.values():
+    for result in [*results.values(), *ec_results]:
         for mfid in sample_ids:
             try:
                 cruc_client.datasets.link_sample(dataset_mfid=result["dataset_mfid"], sample_mfid=mfid)
             except Exception as e:
-                return jsonify({"error": f"Failed linking sample {mfid}: {e}", "datasets": results}), 500
+                return jsonify({"error": f"Failed linking sample {mfid}: {e}", "datasets": {**results, "ecs": ec_results}}), 500
 
-    for kind in ("gc", "ec"):
-        if kind not in results:
-            continue
+    to_link = [(label, r) for label, r in (("GC", results.get("gc")), ("mass flow", results.get("mf"))) if r]
+    to_link += [("EC", r) for r in ec_results]
+    for label, result in to_link:
         try:
-            _link_child(parent_mfid, results[kind]["dataset_mfid"])
+            _link_child(parent_mfid, result["dataset_mfid"])
         except Exception as e:
-            return jsonify({"error": f"Failed linking the {kind.upper()} dataset to its parent: {e}", "datasets": results}), 500
+            return jsonify({"error": f"Failed linking the {label} dataset to its parent: {e}",
+                            "datasets": {**results, "ecs": ec_results}}), 500
 
     # A missing calibration link must not fail the upload: the calibration can sit in a
     # project where the link needs rights the app's key lacks. It is reported instead.
@@ -473,8 +560,11 @@ def confirm_upload():
     return jsonify({
         "ok": True,
         "parent": results["parent"],
-        "gc": results["gc"],
-        "ec": results.get("ec"),
+        "gc": results.get("gc"),
+        "ecs": ec_results,
+        # The first EC dataset, for single-file callers.
+        "ec": ec_results[0] if ec_results else None,
+        "mf": results.get("mf"),
         "calibration": _calibration_summary(calibration),
         "calibration_warning": calibration_warning,
     }), 200
@@ -675,8 +765,9 @@ _ELECTRODE_TYPES = ["GDE", "thin film", "patterned film", "nanoparticle", "foil"
 _FEED_GASES = ["n/a", "CO2", "N2", "H2", "Ar", "O2", "Air"]
 
 
-def _electrode_fields(slot_electrolyte):
+def _electrode_fields(slot_electrode, slot_electrolyte):
     return [
+        {"key": "sample_mfid", "label": f"{slot_electrode.title()} MFID", "type": "sample", "slot": slot_electrode},
         {"key": "type", "label": "Electrode Type", "type": "select", "options": _ELECTRODE_TYPES},
         {"key": "geometric_surface_area_cm2", "label": "Geometric Surface Area (cm²)", "type": "text", "placeholder": "e.g. 4"},
         {"key": "gasket_material", "label": "Gasket Material", "type": "text", "placeholder": "e.g. silicone, PTFE, Viton"},
@@ -688,6 +779,9 @@ def _electrode_fields(slot_electrolyte):
         {"key": "electrolyte_volume_ml", "label": "Electrolyte Volume (mL)", "type": "text", "placeholder": "e.g. 100"},
     ]
 
+
+# A field with "requires" is only shown (and saved) while that top-level field has that value.
+_THREE_ELECTRODE = {"field": "electrode_configuration", "value": "three-electrode"}
 
 DEFAULT_DATASET_SECTIONS = [
     {"key": "cell", "label": "Cell", "fields": [
@@ -703,11 +797,16 @@ DEFAULT_DATASET_SECTIONS = [
     {"key": "", "label": "Electrode Configuration", "fields": [
         {"key": "electrode_configuration", "label": "Configuration", "type": "select",
          "options": ["two-electrode", "three-electrode"]},
-        {"key": "ir_compensation_ohm", "label": "iR Compensation (Ω)", "type": "text", "placeholder": "e.g. 5.2, n/a"},
+        {"key": "ir_compensation_ohm", "label": "iR Compensation (Ω)", "type": "text", "placeholder": "e.g. 5.2, n/a",
+         "requires": _THREE_ELECTRODE},
     ]},
-    {"key": "reference_electrode", "label": "Reference Electrode (three-electrode only)", "fields": [
-        {"key": "sample_mfid", "label": "Reference Electrode MFID", "type": "sample", "slot": "reference_electrode"},
-        {"key": "potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "text", "placeholder": "e.g. 0.197"},
+    # Shown under Electrode Configuration ("continues"): the reference electrode only exists in a
+    # three-electrode setup.
+    {"key": "reference_electrode", "label": "Reference Electrode", "continues": True, "fields": [
+        {"key": "sample_mfid", "label": "Reference Electrode MFID", "type": "sample", "slot": "reference_electrode",
+         "requires": _THREE_ELECTRODE},
+        {"key": "potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "text", "placeholder": "e.g. 0.197",
+         "requires": _THREE_ELECTRODE},
     ]},
     {"key": "GC", "label": "GC Setup", "fields": [
         {"key": "carrier_gas_1", "label": "Carrier Gas 1", "type": "select", "options": ["Ar", "N2", "He"]},
@@ -717,8 +816,8 @@ DEFAULT_DATASET_SECTIONS = [
     {"key": "membrane", "label": "Membrane", "fields": [
         {"key": "sample_mfid", "label": "Membrane MFID", "type": "sample", "slot": "membrane"},
     ]},
-    {"key": "anode", "label": "Anode", "fields": _electrode_fields("anolyte")},
-    {"key": "cathode", "label": "Cathode", "fields": _electrode_fields("catholyte")},
+    {"key": "anode", "label": "Anode", "fields": _electrode_fields("anode", "anolyte")},
+    {"key": "cathode", "label": "Cathode", "fields": _electrode_fields("cathode", "catholyte")},
 ]
 _MAX_TEXT = 2000
 
@@ -737,6 +836,23 @@ def _default_dataset_slots(metadata: dict) -> dict:
     return slots
 
 
+def _default_dataset_parameters(metadata: dict) -> dict:
+    """The non-sample values of a default-parameters dataset, shaped like its metadata."""
+    params = {}
+    for section in DEFAULT_DATASET_SECTIONS:
+        values = metadata.get(section["key"]) if section["key"] else metadata
+        if not isinstance(values, dict):
+            continue
+        found = {f["key"]: values[f["key"]].strip() for f in section["fields"]
+                 if f["type"] != "sample" and isinstance(values.get(f["key"]), str) and values[f["key"]].strip()}
+        if section["key"]:
+            if found:
+                params[section["key"]] = found
+        else:
+            params.update(found)
+    return params
+
+
 def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, list[str], str | None]:
     """Validated metadata from the form's {section: {field: value}}, and the samples it names."""
     if not isinstance(raw, dict):
@@ -747,6 +863,11 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
         given = given if isinstance(given, dict) else {}
         values = {}
         for field in section["fields"]:
+            # A field hidden by its condition (e.g. the reference electrode of a two-electrode
+            # setup) is not saved, whatever the request holds.
+            requires = field.get("requires")
+            if requires and str(raw.get(requires["field"]) or "").strip() != requires["value"]:
+                continue
             value = given.get(field["key"])
             value = value.strip() if isinstance(value, str) else value
             if value in (None, ""):
@@ -833,6 +954,7 @@ def lookup_default_dataset():
         "dataset_mfid": dsid,
         "dataset_name": ds.get("dataset_name", ""),
         "slots": _default_dataset_slots(metadata),
+        "parameters": _default_dataset_parameters(metadata),
     }), 200
 
 
