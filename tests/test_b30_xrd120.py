@@ -43,10 +43,11 @@ class Xrd120Tests(unittest.TestCase):
 
     def test_page_renders(self):
         html = self.client.get("/b30-xrd120/").get_data(as_text=True)
-        self.assertIn('id="xrd-folder"', html)
+        self.assertIn('id="fr-folder"', html)
         self.assertIn("webkitdirectory", html)
         self.assertIn('data-ingestor="RigakuSmartLab120Ingestor"', html)
         self.assertIn("js/rigaku_xrd.js", html)
+        self.assertIn("js/folder_rows.js", html)
 
     def test_division_page_lists_tool(self):
         html = self.client.get("/division/b30").get_data(as_text=True)

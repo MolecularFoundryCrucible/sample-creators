@@ -33,6 +33,8 @@ export default defineConfig({
         traveler: "src/manual-synthesis/traveler-entry.jsx",
         instrument: "src/parsers/index.ts",
         rigaku_xrd: "src/rigaku_xrd/index.ts",
+        jasco_cd: "src/jasco_cd/index.ts",
+        folder_rows: "src/folder_rows/index.ts",
       },
     },
   },

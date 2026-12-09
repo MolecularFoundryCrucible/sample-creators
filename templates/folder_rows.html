@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{# Folder uploader: one dataset per row of files. Pages extend this and fill the blocks;
+   static/js/folder_rows.js does the work with the page's FolderRowsAdapter. #}
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block content %}
+<h1>{{ heading }}</h1>
+
+<div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
+  <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
+  <button class="btn tab-btn" type="button" data-tab="tab-recent" onclick="switchTab('tab-recent')">Logbook</button>
+</div>
+
+<!-- TAB 1: Upload -->
+<div id="tab-entry" class="tab-panel" data-ingestor="{{ ingestor }}" data-api-base="{{ api_base }}"
+     data-csv="{{ csv_filename }}" data-row-noun="{{ row_noun }}" data-logbook-cols="{{ logbook_cols | tojson | forceescape }}"
+     {% block page_data %}{% endblock %}>
+
+    <section class="section" id="section-login">
+        <h2>User Login</h2>
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+            <div class="form-group" style="flex:2 1 260px; margin-bottom:0;">
+                <label>Email or username</label>
+                <form class="input-row" onsubmit="loginUser(event)">
+                    <input type="text" id="email" placeholder="user-email@lbl.gov or username" autocomplete="username">
+                    <button type="submit" class="btn btn-primary">Login</button>
+                </form>
+            </div>
+            <div class="form-group" style="flex:1 1 180px; margin-bottom:0;">
+                <label>User</label>
+                <input type="text" id="username" readonly>
+            </div>
+            <div class="form-group" style="flex:1 1 180px; margin-bottom:0;">
+                <label>Project</label>
+                <select id="project" onchange="setProject()"></select>
+            </div>
+            <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
+        </div>
+    </section>
+
+    <section class="section" id="section-folder">
+        <h2>{{ folder_heading }}</h2>
+        <div class="form-group">
+            <label for="fr-folder">{{ folder_label }}</label>
+            <input type="file" id="fr-folder" webkitdirectory directory multiple onchange="frFolderSelected(this.files)">
+            <p class="help-text">{% block folder_help %}{% endblock %}</p>
+        </div>
+        <p id="fr-folder-status" class="help-text"></p>
+        <div id="fr-folder-warnings"></div>
+
+        <!-- No overflow scrolling here: it would clip the sample autofill dropdown, and the
+             columns wrap so the Hub link under each file name stays in view. -->
+        <div id="fr-table-wrap" class="hidden">
+            <table id="fr-table" class="preview-table" style="width:100%;">
+                <thead>
+                    <tr>
+                        <th style="width:2.5em;"><input type="checkbox" id="fr-include-all" checked onchange="frToggleAll(this.checked)" title="Include all"></th>
+                        <th>File</th>
+                        {% for col in row_columns %}<th>{{ col }}</th>
+                        {% endfor %}<th style="min-width:260px;">Sample (type to search, or barcode)</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody id="fr-table-body"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="section" id="section-comment">
+        <div class="form-group">
+            <label for="fr-comment">Comment (applies to every dataset in this upload)</label>
+            <input type="text" id="fr-comment" placeholder="Optional comment">
+        </div>
+    </section>
+
+    <section class="section" id="section-upload">
+        <div class="button-row">
+            <button class="btn btn-primary" id="fr-upload-btn" onclick="frUpload()" disabled>Upload</button>
+            <span id="fr-upload-summary" class="info-text"></span>
+        </div>
+        <div id="upload-progress" class="info-text" style="margin-top:6px;"></div>
+    </section>
+</div>
+
+<!-- TAB 2: Logbook -->
+<div id="tab-recent" class="tab-panel hidden">
+  <section class="section">
+    <h2>{{ logbook_heading }}</h2>
+    <div class="button-row" style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
+        <label for="recent-limit" style="white-space: nowrap;"><strong>Max. entries:</strong></label>
+        <select id="recent-limit">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="250">250</option>
+            <option value="500">500</option>
+            <option value="1000">1000</option>
+        </select>
+        <button class="btn btn-primary" type="button" id="recent-fetch-btn" onclick="fetchRecentDatasets()">Refresh</button>
+        <button class="btn" type="button" id="recent-export-btn" onclick="exportRecentDatasets()">Export</button>
+        <span id="recent-loading" class="info-text hidden">Loading…</span>
+    </div>
+
+    <div style="overflow:auto; margin-top:10px;">
+      <table id="recent-table" class="preview-table" style="table-layout: fixed; width: 100%;">
+        <thead>
+          <tr>
+            {% for col in logbook_cols %}<th>{{ col }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody id="recent-table-body">
+          <tr><td colspan="{{ logbook_cols | length }}">Click Refresh to load datasets.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+{{ vite_entry('upload') }}
+{{ vite_entry('folder_rows') }}
+{% block page_scripts %}{% endblock %}
+<script src="{{ url_for('static', filename='js/folder_rows.js') }}"></script>
+{% endblock %}
