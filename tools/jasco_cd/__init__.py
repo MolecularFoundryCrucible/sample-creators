@@ -103,8 +103,6 @@ PAGE = FolderRowsPage(
     parse_files=parse_files,
     logbook_cols=LOGBOOK_COLS,
     dataset_to_row=dataset_to_row,
-    # JascoCdIngestor sets the timestamp from the front side's measurement start.
-    default_timestamp=False,
 )
 
 jasco_cd_bp = Blueprint("jasco_cd", __name__)

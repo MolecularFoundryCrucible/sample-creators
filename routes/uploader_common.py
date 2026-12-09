@@ -159,15 +159,12 @@ def create_or_update_dataset(
     data_format: str | None = None,
     session_name: str | None = None,
     timestamp: str | None = None,
-    stamp_new: bool = True,
     public: bool = False,
     scientific_metadata: dict | None = None,
     keywords: list[str] | None = None,
 ) -> tuple[str, bool]:
     """Create or update a Crucible dataset record.
 
-    A new record without a timestamp gets the current time unless stamp_new is False (for
-    pages whose ingestor sets the measurement time, which it only does when none is set).
     Returns (dataset_mfid, reused).
     """
     inst_mfid = instrument_mfid(prod_instrument_mfid)
@@ -217,7 +214,7 @@ def create_or_update_dataset(
             "data_type": data_type,
             "data_format": data_format,
             "session_name": session_name,
-            "timestamp": timestamp or (get_tz_isoformat() if stamp_new else None),
+            "timestamp": timestamp or get_tz_isoformat(),
         }
         if public:
             ds_kwargs["public"] = True

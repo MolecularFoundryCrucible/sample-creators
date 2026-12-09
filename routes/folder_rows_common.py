@@ -70,9 +70,6 @@ class FolderRowsPage:
     logbook_cols: list[str]
     dataset_to_row: Callable[[dict], dict]
     is_child: Callable[[dict], bool] = is_ingestor_child
-    # New datasets get the upload time when the row has no measurement time. Off for pages
-    # whose ingestor sets the timestamp from the file (it only does so when none is set).
-    default_timestamp: bool = True
 
     @property
     def csv_filename(self) -> str:
@@ -297,7 +294,6 @@ def register_folder_rows_routes(bp, page: FolderRowsPage) -> None:
                     data_type=page.data_type,
                     data_format=files.data_format,
                     timestamp=item["timestamp"],
-                    stamp_new=page.default_timestamp,
                     scientific_metadata=sci_meta,
                 )
                 cruc_client.datasets.link_sample(dataset_mfid=dsid, sample_mfid=sample["unique_id"])
