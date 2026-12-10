@@ -39,6 +39,21 @@
                 <button class="btn btn-secondary" onclick="logoutUser()">Logout</button>
             </section>
 
+            <!-- Default parameters (optional) -->
+            <section class="section" id="section-default-parameters">
+                <h2>Default Parameters (Optional)</h2>
+                <div class="form-group">
+                    <label for="gc-default-parameters-mfid">Default Parameters (Dataset MFID)</label>
+                    <div class="input-row">
+                        <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameters dataset MFID"
+                               oninput="gcDefaultParametersChanged()" onkeydown="if(event.key==='Enter') gcLoadDefaultParameters()">
+                        <button class="btn btn-primary" type="button" onclick="gcLoadDefaultParameters()">Load</button>
+                    </div>
+                    <div id="gc-default-parameters-status" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+                    <p class="help-text">Fills the empty sample slots from a default-parameters dataset (Default Dataset tab); the upload records which one was used.</p>
+                </div>
+            </section>
+
             <!-- Samples of the upload (all optional) -->
             <section class="section" id="section-materials">
                 <h2>Samples (Optional)</h2>
@@ -62,16 +77,6 @@
                     {% endfor %}
                 </div>
 
-                <div class="form-group" style="margin-top:14px;">
-                    <label for="gc-default-parameters-mfid">Default Parameters (Dataset MFID)</label>
-                    <div class="input-row">
-                        <input type="text" id="gc-default-parameters-mfid" placeholder="Scan default parameters dataset MFID"
-                               oninput="gcDefaultParametersChanged()" onkeydown="if(event.key==='Enter') gcLoadDefaultParameters()">
-                        <button class="btn btn-primary" type="button" onclick="gcLoadDefaultParameters()">Load</button>
-                    </div>
-                    <div id="gc-default-parameters-status" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
-                    <p class="help-text">Fills the empty sample slots from a default-parameters dataset (Default Dataset tab); the upload records which one was used.</p>
-                </div>
             </section>
         </div>
 
@@ -79,9 +84,9 @@
 
             <!-- GC set (folder) and EC file -->
             <section class="section" id="section-files">
-                <h2>GC Set &amp; EC File</h2>
+                <h2>GC Set, EC &amp; Mass Flow Files</h2>
                 <div class="form-group">
-                    <label>GC data folder</label>
+                    <label>GC data folder (optional)</label>
                     <input type="file" id="gc-folder" webkitdirectory multiple onchange="gcFolderSelected(this.files)">
                     <p class="help-text">
                         Select the folder with the GC results. Each FID/TCD log pair, the control file (.CON) it
@@ -91,11 +96,23 @@
                 <div id="gc-set-plan" class="hidden"></div>
 
                 <div class="form-group" style="margin-top:14px;">
-                    <label>EC file (.mpt, optional)</label>
-                    <input type="file" id="gc-mpt-file" accept=".mpt" onchange="gcMptSelected(this.files)">
+                    <label>EC files (.mpt, optional)</label>
+                    <input type="file" id="gc-mpt-file" accept=".mpt" multiple onchange="gcMptSelected(this.files)">
                     <div id="gc-mpt-folder-picks" class="hidden" style="margin-top:6px;"></div>
-                    <div id="gc-mpt-status" class="info-text" style="margin-top:4px;">No EC file selected</div>
-                    <p class="help-text">Uploaded to its own EC dataset, which sits next to the GC dataset under the upload's GC-EC parent.</p>
+                    <div id="gc-mpt-status" class="info-text" style="margin-top:4px;">No EC files selected</div>
+                    <p class="help-text">
+                        Each file is uploaded to its own EC dataset under the upload's GC-EC parent, with or without GC files.
+                        Tick "Couples with GC" for the runs to pair with the GC data (preset for chronopotentiometry and
+                        chronoamperometry); it is recorded on the dataset as gc_coupled, so analysis can pick those runs itself.
+                    </p>
+                </div>
+
+                <div class="form-group">
+                    <label>Mass flow file (.txt, optional)</label>
+                    <input type="file" id="gc-mf-file" accept=".txt" onchange="gcMassFlowSelected(this.files)">
+                    <div id="gc-mf-status" class="info-text" style="margin-top:4px;">No mass flow file selected</div>
+                    <div id="gc-mf-mapping" class="hidden" style="margin-top:8px;"></div>
+                    <p class="help-text">The LabVIEW mass flow log. Uploaded to its own mass flow dataset next to the GC and EC datasets. Assigning a controller to an electrode port is optional and can differ per experiment.</p>
                 </div>
 
                 <div class="form-group">
@@ -149,15 +166,17 @@
                 <input type="text" id="dd-dataset-name" placeholder="e.g. CO2RR_MEA_cell_default_v1" required style="max-width:480px;">
             </div>
             {% for section in default_dataset_sections %}
+            {% if not section.continues %}
             <div class="subsection-divider"></div>
             <div class="subsection-header">{{ section.label }}</div>
-            <div class="params-row" style="flex-wrap:wrap;">
+            {% endif %}
+            <div class="params-grid">
                 {% for field in section.fields %}
                 {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}
-                <div class="form-group">
+                <div class="form-group{% if field.type == 'sample' %} span-2{% endif %}"{% if field.requires %} data-requires-field="{{ field.requires.field }}" data-requires-value="{{ field.requires.value }}"{% endif %}>
                     <label for="{{ field_id }}">{{ field.label }}</label>
                     {% if field.type == 'select' %}
-                    <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}">
+                    <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}" onchange="ddUpdateVisibility()">
                         <option value="">Select…</option>
                         {% for option in field.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
                     </select>
@@ -192,6 +211,7 @@
 {% block scripts %}
 <script>
 const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};
+const DEFAULT_DATASET_SECTIONS = {{ default_dataset_sections | tojson }};
 const EC_SAMPLE_TYPES = {{ ec_sample_types | default({}) | tojson }};
 </script>
 {{ vite_entry('upload') }}

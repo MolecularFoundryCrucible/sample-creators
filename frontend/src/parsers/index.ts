@@ -8,6 +8,7 @@ import {
   buildFormDescriptor,
   DATASET_FORM_FIELDS,
   DATASET_FORM_KEYS,
+  ecTechniqueCouplesWithGc,
   foldIntoPacket,
   HIDDEN_FIELDS,
   isMissing,
@@ -18,6 +19,7 @@ import {
   parseGcLogText,
 } from "./gc_ec"
 import type { Collision, FormFieldDescriptor, ParsedPacket, PreviewableFile } from "./gc_ec"
+import { MASS_FLOW_ROLES_KEY, parseMassFlowText } from "./gc_mass_flow"
 import { gcSetDatasetName, planGcSets } from "./gc_sets"
 import type { GcFileInput, GcSet, GcSetPlan } from "./gc_sets"
 import {
@@ -53,7 +55,10 @@ export {
   computeBlobSha256,
   parseGcLogText,
   parseBiologicMptBytes,
+  ecTechniqueCouplesWithGc,
   parseFilesForPreview,
+  parseMassFlowText,
+  MASS_FLOW_ROLES_KEY,
   planGcSets,
   gcSetDatasetName,
   buildFormDescriptor,
@@ -103,7 +108,10 @@ const parserBundle = {
   computeBlobSha256,
   parseGcLogText,
   parseBiologicMptBytes,
+  ecTechniqueCouplesWithGc,
   parseFilesForPreview,
+  parseMassFlowText,
+  MASS_FLOW_ROLES_KEY,
   planGcSets,
   gcSetDatasetName,
   buildFormDescriptor,

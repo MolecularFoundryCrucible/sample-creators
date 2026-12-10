@@ -252,6 +252,7 @@ EC_SAMPLE_TYPES = {
         "fields": [
             {"key": "membrane_type", "label": "Membrane Type", "type": "text", "required": True,
              "placeholder": "e.g. Nafion 117, Sustainion X37"},
+            {"key": "supplier", "label": "Supplier", "type": "text", "placeholder": "e.g. Fuel Cell Store, Dioxide Materials"},
             {"key": "thickness_um", "label": "Thickness (μm)", "type": "number", "placeholder": "e.g. 183"},
             {"key": "acquisition_date", "label": "Acquisition Date", "type": "date"},
             {"key": "date_package_opened", "label": "Date Package First Opened", "type": "date"},
