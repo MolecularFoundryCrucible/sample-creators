@@ -325,6 +325,7 @@ def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
         dataset_name=fields.get("dataset_name"),
         measurement=fields.get("measurement"),
         data_type=fields.get("data_type"),
+        data_format=fields.get("data_format"),
         session_name=fields.get("session_name"),
         timestamp=fields.get("timestamp"),
         scientific_metadata=payload.get("scientific_metadata") or {},
