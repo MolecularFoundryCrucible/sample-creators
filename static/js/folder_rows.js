@@ -120,7 +120,7 @@ function buildRow(row, i) {
                     <div class="typeahead-results fr-sample-suggest hidden" style="right:auto; min-width:100%; width:max-content; max-width:420px; max-height:260px; overflow-x:hidden;"></div>
                 </div>
                 <button type="button" class="btn btn-primary fr-sample-lookup" ${locked ? 'disabled' : ''}>Lookup</button>
-                <button type="button" class="btn fr-sample-apply" title="Use this sample for every row below that has none" ${row.sample && !locked ? '' : 'disabled'}>↓</button>
+                <button type="button" class="btn fr-sample-apply" title="Use this sample for every row below that is not uploaded yet (replaces their samples)" ${row.sample && !locked ? '' : 'disabled'}>↓</button>
                 <button type="button" class="btn fr-sample-series" title="${escapeHtml(seriesTitle(row))}" ${canFillSeries(row) && !locked ? '' : 'disabled'}>↓+1</button>
             </div>
             <select class="fr-sample-choices hidden" style="margin-top:4px; width:100%;"></select>
@@ -193,21 +193,22 @@ function seriesTitle(row) {
     if (!row.sample) return 'Choose a sample first, then fill the rows below with the next names in its series';
     const next = sampleSeries(row.sample.sample_name, 2);
     return next.length
-        ? `Fill the rows below that have no sample with the next sample names in this project: ${next.join(', ')}, …`
+        ? `Fill the rows below that are not uploaded yet with the next sample names in this project (replaces their samples): ${next.join(', ')}, …`
         : `${row.sample.sample_name} does not end in a number, so there is no series to continue`;
 }
 
 // Fills the rows below with the next names in the chosen sample's series, one per row in
-// order (TF00235 -> TF00236, TF00237, …), looking each name up in the selected project. Rows
-// that already have a sample keep it; names with no (or no unique) sample leave their row empty.
+// order (TF00235 -> TF00236, TF00237, …), looking each name up in the selected project. Every
+// row below that is not uploaded yet is overwritten, so pressing ↓+1 again further down restarts
+// the series from there; a name with no (or no unique) sample leaves its row empty.
 async function frFillSeries(index) {
     const base = frRows[index].sample;
     if (!base) return;
     const below = frRows.slice(index + 1).filter(r => r.readable && !r.done);
     const names = sampleSeries(base.sample_name, below.length);
-    const wanted = below.map((row, k) => ({ row, name: names[k] })).filter(w => w.name && !w.row.sample);
+    const wanted = below.map((row, k) => ({ row, name: names[k] })).filter(w => w.name);
     if (!wanted.length) {
-        showAlert('info', 'Every row below already has a sample.');
+        showAlert('info', 'There are no rows below to fill.');
         return;
     }
     frBusy = true;
@@ -231,11 +232,9 @@ async function frFillSeries(index) {
     frBusy = false;
     let filled = 0;
     for (const w of wanted) {
-        if (found[w.name]) {
-            w.row.sample = found[w.name];
-            w.row.query = w.name;
-            filled++;
-        }
+        w.row.sample = found[w.name] || null;
+        w.row.query = w.name;
+        if (w.row.sample) filled++;
     }
     renderFrTable();
     const list = (xs) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? `, … (${xs.length})` : '');
@@ -409,13 +408,16 @@ async function frLookupSample(row, tr) {
     }
 }
 
+// Gives every row below that is not uploaded yet this row's sample, replacing what they had,
+// so pressing ↓ again further down takes over from there.
 function frApplyBelow(index) {
     const sample = frRows[index].sample;
     if (!sample) return;
     let n = 0;
     for (const row of frRows.slice(index + 1)) {
-        if (!row.sample && !row.done && row.readable) {
+        if (!row.done && row.readable) {
             row.sample = sample;
+            row.query = sample.sample_name;
             n++;
         }
     }
