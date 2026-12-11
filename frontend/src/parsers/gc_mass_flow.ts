@@ -79,13 +79,18 @@ export function parseMassFlowText(
   const ids = header.flatMap((name) => MASS_FLOW_COLUMN.exec(name)?.[1] ?? [])
   if (ids.length === 0) return null
 
+  const temperatureColumn = (id: string): number | undefined => {
+    const found = header.findIndex((name) => name.startsWith("Temperature [") && name.endsWith(`]_${id}`))
+    return found < 0 ? undefined : found
+  }
   const timeIdx = index.get("Time [s]")
   const channels = ids.map((id) => ({
     id,
     flow: index.get(`Mass Flow [SCCM]_${id}`),
     setpoint: index.get(`Setpoint [SCCM]_${id}`),
     pressure: index.get(`Absolute Pressure [PSIA]_${id}`),
-    temperature: index.get(`Temperature [M-0C]_${id}`),
+    // The unit in the header ("[M-0C]" or a degree sign, depending on how the file was saved) varies.
+    temperature: temperatureColumn(id),
     gas: index.get(`Gas Selected_${id}`),
     flowSum: { sum: 0, count: 0 },
     setpointSum: { sum: 0, count: 0 },

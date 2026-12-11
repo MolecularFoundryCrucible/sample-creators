@@ -231,6 +231,7 @@ class MigratedUploadersGroup1Tests(unittest.TestCase):
         ))["unique_id"]
         res3 = self.client.post("/b30-gc-ec/api/confirm-upload", json={
             "gc": {"dataset_fields": {"dataset_name": "GC set"}},
+            "gc_instrument": "b30_sri_gc1",
             "anode_sample_mfid": other_sample,
             "cathode_sample_mfid": valid_sample,
             "electrolyte_sample_mfid": valid_sample,

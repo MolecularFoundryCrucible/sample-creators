@@ -15,6 +15,7 @@ async function gcEcSetProject() {
 registerLogoutReset(() => {
     resetEcSampleForms();
     resetSampleSlots();
+    resetCreatedDefaultDataset();
 });
 
 // ========== Sample slots (all optional) ==========
@@ -135,14 +136,15 @@ function initDefaultDatasetForm() {
         if (event.key === 'Enter' && event.target.tagName === 'INPUT') event.preventDefault();
     });
     ddUpdateVisibility();
+    populatePrinterSelect('dd-printer');
 }
 
-// Shows each field that "requires" a value of a top-level select (the reference electrode and iR
+// Shows each field that "requires" a value of a select in its section (the reference electrode and iR
 // compensation need a three-electrode setup) only while that value is selected.
 function ddUpdateVisibility() {
     for (const wrapper of document.querySelectorAll('#default-dataset-form [data-requires-field]')) {
         const control = document.querySelector(
-            `#default-dataset-form .dd-field[data-section=""][data-key="${wrapper.dataset.requiresField}"]`);
+            `#default-dataset-form .dd-field[data-section="${wrapper.dataset.requiresSection}"][data-key="${wrapper.dataset.requiresField}"]`);
         wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
     }
 }
@@ -170,6 +172,19 @@ async function ddLookupSample(fieldId) {
     }
 }
 
+// The default-parameters dataset created last, for the Print Created Barcode button.
+let ddCreated = null;
+
+function resetCreatedDefaultDataset() {
+    ddCreated = null;
+    document.getElementById('dd-created').classList.add('hidden');
+    document.getElementById('dd-print').disabled = true;
+}
+
+function printDefaultDataset() {
+    return ecPrint('dd-printer', 'dd-print', ddCreated);
+}
+
 async function createDefaultDataset(event) {
     event.preventDefault();
     if (!currentUserState?.selected_project) {
@@ -195,6 +210,8 @@ async function createDefaultDataset(event) {
         document.getElementById('dd-created-id').innerHTML = `Dataset MFID: ${escapeHtml(res.dataset_mfid)} · `
             + `<a href="${escapeHtml(res.hub_url)}" target="_blank">View in Crucible Hub &rarr;</a>`;
         document.getElementById('dd-created').classList.remove('hidden');
+        ddCreated = { mfid: res.dataset_mfid, name: res.dataset_name };
+        document.getElementById('dd-print').disabled = false;
         document.getElementById('default-dataset-form').reset();
         ddUpdateVisibility();
         document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
@@ -656,21 +673,21 @@ function readMaterialInputs() {
 // Crucible sample links carry no role, and two electrodes share a sample_type, so the role of
 // each linked sample in this experiment is recorded as sample_roles (role -> sample MFID).
 // anode_material, cathode_material and electrolyte stay the EC-Lab header text from the .mpt.
-function setSampleRoles(packet, prepareRes) {
+// These set-level values are saved once, on the GC-EC parent (parent_metadata), not on each child.
+function buildParentMetadata(prepareRes, comments) {
     const resolved = prepareRes.resolved_materials || {};
     const roles = {};
     for (const [role, sample] of Object.entries(resolved)) {
         if (sample?.sample_mfid) roles[role] = sample.sample_mfid;
     }
-    if (Object.keys(roles).length) packet.scientific_metadata.sample_roles = roles;
-    else delete packet.scientific_metadata.sample_roles;
+    const meta = {};
+    if (Object.keys(roles).length) meta.sample_roles = roles;
+    if (gcDefaultParameters) meta.default_parameters_dataset_mfid = gcDefaultParameters.dataset_mfid;
+    if (comments) meta.comments = comments;
+    return meta;
 }
 
-function applyUserInputs(packet, prepareRes, comments, keywords) {
-    setSampleRoles(packet, prepareRes);
-    if (gcDefaultParameters) packet.scientific_metadata.default_parameters_dataset_mfid = gcDefaultParameters.dataset_mfid;
-    else delete packet.scientific_metadata.default_parameters_dataset_mfid;
-    if (comments) packet.scientific_metadata.comments = comments;
+function applyUserInputs(packet, keywords) {
     if (keywords.length) {
         packet.keywords = Array.from(new Set([...(packet.keywords || []), ...keywords]));
     }
@@ -695,8 +712,6 @@ function prepareGcPacket(gcParse, set) {
     }
     if (Object.keys(logPreview).length) gcPacket.scientific_metadata.log_preview = logPreview;
     gcPacket.scientific_metadata.gc_set = {
-        fid_log: set.fidLog.name,
-        tcd_log: set.tcdLog.name,
         // Identifies the (append-only) log across uploads; dataset names can repeat.
         first_run: set.runs[0] || null,
         control_files: set.controlFiles.map(c => c.name),
@@ -735,6 +750,17 @@ async function startPreviewAndUpload() {
             return;
         }
     }
+    // The calibration, and the instrument the GC dataset is filed under, depend on the GC used.
+    const gcInstrumentSelect = document.getElementById('gc-instrument');
+    const gcInstrument = gcInstrumentSelect.value
+        ? { id: gcInstrumentSelect.value, name: gcInstrumentSelect.selectedOptions[0].textContent.trim() }
+        : null;
+    if (set && !gcInstrument) {
+        showAlert('warning', 'Select the GC instrument that measured this set.');
+        gcInstrumentSelect.focus();
+        return;
+    }
+    const gcStream = document.getElementById('gc-stream').value;
     // Samples are optional; whichever are given are linked to every dataset of the upload.
     const slots = readMaterialInputs();
 
@@ -779,15 +805,33 @@ async function startPreviewAndUpload() {
             // The run's first injection picks the calibration that was in force.
             gc_timestamp: gcPacket ? gcPacket.dataset_fields.timestamp || null : null,
             gc_sha256: gcSha,
+            gc_instrument: set ? gcInstrument.id : null,
             ecs: ecEntries.map((entry, i) => ({ sha256: ecShas[i], filename: entry.file.name })),
             mf_sha256: mfSha,
             mf_filename: massFlow ? massFlow.file.name : null,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
 
-        if (gcPacket) applyUserInputs(gcPacket, prepareRes, comments, keywords);
-        for (const parse of ecParses) applyUserInputs(parse.packet, prepareRes, comments, keywords);
-        if (mfPacket) applyUserInputs(mfPacket, prepareRes, comments, keywords);
+        // A calibration done after this run's first injection is only used if the user chooses it.
+        let useNewestCalibration = false;
+        const newer = set ? prepareRes.newer_calibration : null;
+        if (newer) {
+            const current = prepareRes.calibration;
+            const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'})`;
+            useNewestCalibration = confirm(
+                `A newer calibration of ${gcInstrument.name} than this run's first injection was found: ${name(newer)}.
+
+` +
+                `Use it instead of ${current ? name(current) : 'no calibration'}?
+
+OK = use the newest calibration, Cancel = keep the one from before the run.`);
+            if (useNewestCalibration) prepareRes.calibration = newer;
+        }
+
+        if (gcPacket) applyUserInputs(gcPacket, keywords);
+        for (const parse of ecParses) applyUserInputs(parse.packet, keywords);
+        if (mfPacket) applyUserInputs(mfPacket, keywords);
+        const parentMeta = buildParentMetadata(prepareRes, comments);
 
         renderPreviewModal({
             set,
@@ -804,6 +848,10 @@ async function startPreviewAndUpload() {
             massFlow,
             prepareRes,
             slots,
+            gcInstrument: set ? gcInstrument : null,
+            gcStream,
+            useNewestCalibration,
+            parentMeta,
         });
     } catch (e) {
         showAlert('error', `Preview generation failed: ${e.message}`);
@@ -813,6 +861,28 @@ async function startPreviewAndUpload() {
 // Set from the linked samples and the page's choices, not edited in the preview.
 function isMaterialKey(key) {
     return key.startsWith('sample_roles') || key.startsWith('mass_flow_roles') || key === GC_COUPLED_KEY;
+}
+
+// Nested metadata is grouped by its full path (e.g. log_preview > FID); the mass flow
+// controllers read as devices.
+function metadataGroupTitle(labels) {
+    if (!labels.length) return 'General';
+    if (labels[1] === 'controllers' && labels[2]) return `Mass flow device ${labels[2]}`;
+    return labels.join(' \u203a ');
+}
+
+// What the GC-EC parent dataset carries once for the whole upload.
+function renderParentSection(parentMeta) {
+    const roles = Object.entries(parentMeta.sample_roles || {}).map(([role, mfid]) =>
+        `${escapeHtml(role.replace('_', ' '))}: <code>${escapeHtml(mfid)}</code>`);
+    let html = '<h3 style="margin:16px 0 6px; color:#1a365d;">GC-EC parent dataset</h3>';
+    html += '<p class="help-text" style="margin-bottom:6px;">Saved once on the parent, not repeated on the GC, EC and mass flow datasets.</p>';
+    html += '<div style="background:#f7fafc; padding:8px 10px; border-radius:4px; border:1px solid #e2e8f0;">';
+    html += `<strong>Sample roles:</strong> ${roles.length ? roles.join(', ') : '<em>none</em>'}`;
+    html += `<br><strong>Default parameters dataset:</strong> ${parentMeta.default_parameters_dataset_mfid ? `<code>${escapeHtml(parentMeta.default_parameters_dataset_mfid)}</code>` : '<em>none</em>'}`;
+    html += `<br><strong>Comments:</strong> ${parentMeta.comments ? escapeHtml(parentMeta.comments) : '<em>none</em>'}`;
+    html += '</div>';
+    return html;
 }
 
 function renderPacketSection(prefix, title, part) {
@@ -861,7 +931,7 @@ function renderPacketSection(prefix, title, part) {
     html += '<h4 style="margin:10px 0 6px; color:#1a365d; border-bottom:1px solid #e2e8f0; padding-bottom:4px;">Scientific Metadata</h4>';
     const groups = {};
     metadataDescriptors.forEach(desc => {
-        const groupName = desc.group_labels.length ? desc.group_labels[0] : 'General';
+        const groupName = metadataGroupTitle(desc.group_labels);
         (groups[groupName] = groups[groupName] || []).push(desc);
     });
     for (const [groupName, descs] of Object.entries(groups)) {
@@ -895,7 +965,7 @@ function renderDefaultParameters(prepareRes) {
     const resolved = prepareRes.resolved_materials || {};
     const inputStyle = 'width:100%; padding:5px; border:1px solid #cbd5e0; border-radius:4px;';
     let html = `<h3 style="margin:16px 0 6px; color:#1a365d;">Default parameters: ${escapeHtml(gcDefaultParameters.dataset_name)}</h3>
-        <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved with every dataset as default_parameters.</p>`;
+        <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved on the GC-EC parent as default_parameters.</p>`;
     for (const section of DEFAULT_DATASET_SECTIONS) {
         const given = (section.key ? values[section.key] : values) || {};
         if (!section.continues) html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
@@ -909,14 +979,14 @@ function renderDefaultParameters(prepareRes) {
             } else if (field.type === 'select') {
                 const current = given[field.key] || '';
                 const options = [...field.options, ...(current && !field.options.includes(current) ? [current] : [])];
-                const onchange = !section.key ? ' onchange="dpUpdateVisibility()"' : '';
+                const onchange = ' onchange="dpUpdateVisibility()"';
                 control = `<select id="${id}"${onchange} style="${inputStyle}"><option value="">Select…</option>${options.map(o =>
                     `<option value="${escapeHtml(o)}"${o === current ? ' selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
             } else {
                 control = `<input type="text" id="${id}" value="${escapeHtml(given[field.key] || '')}" placeholder="${escapeHtml(field.placeholder || '')}" style="${inputStyle}">`;
             }
             const requires = field.requires
-                ? ` data-requires-field="${escapeHtml(field.requires.field)}" data-requires-value="${escapeHtml(field.requires.value)}"` : '';
+                ? ` data-requires-section="${escapeHtml(section.key)}" data-requires-field="${escapeHtml(field.requires.field)}" data-requires-value="${escapeHtml(field.requires.value)}"` : '';
             html += `<div class="form-group${field.type === 'sample' ? ' span-2' : ''}"${requires}><label>${escapeHtml(field.label)}</label>${control}</div>`;
         }
         html += '</div>';
@@ -927,7 +997,7 @@ function renderDefaultParameters(prepareRes) {
 // Same rule as the Default Dataset tab, within the preview.
 function dpUpdateVisibility() {
     for (const wrapper of document.querySelectorAll('.preview-container [data-requires-field]')) {
-        const control = document.getElementById(`dp_top_${wrapper.dataset.requiresField}`);
+        const control = document.getElementById(`dp_${wrapper.dataset.requiresSection || 'top'}_${wrapper.dataset.requiresField}`);
         wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
     }
 }
@@ -953,7 +1023,7 @@ function collectDefaultParameters() {
 }
 
 function renderPreviewModal(opts) {
-    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, gcInstrument, gcStream, useNewestCalibration } = opts;
     let html = '<div class="preview-container" style="font-size:13px;">';
 
     html += '<div style="background:#f7fafc; padding:10px; border-radius:4px; border:1px solid #e2e8f0;">';
@@ -970,9 +1040,10 @@ function renderPreviewModal(opts) {
     html += `<br><strong>Datasets:</strong> a GC-EC parent with ${children.join(', ')} as children`;
     if (set) {
         const cal = prepareRes.calibration;
+        html += `<br><strong>GC instrument:</strong> ${escapeHtml(gcInstrument.name)}, <strong>stream:</strong> ${escapeHtml(gcStream)}`;
         html += '<br><strong>GC calibration:</strong> ' + (cal
-            ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), the latest before this run`
-            : '<em>none found from before this run</em>');
+            ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), ${useNewestCalibration ? 'the newest of this instrument (later than this run)' : 'the latest of this instrument before this run'}`
+            : '<em>none found for this instrument from before this run</em>');
     }
     html += '<br><strong>Linked samples (all datasets):</strong> ';
     const r = prepareRes.resolved_materials || {};
@@ -987,6 +1058,7 @@ function renderPreviewModal(opts) {
     }
     html += '</div>';
 
+    html += renderParentSection(opts.parentMeta);
     if (gcDefaultParameters) html += renderDefaultParameters(prepareRes);
     if (gc) html += renderPacketSection('gc', 'GC dataset', gc);
     ecs.forEach((ec, i) => {
@@ -1020,10 +1092,9 @@ function renderPreviewModal(opts) {
     showModal('Preview & Confirm Upload', html, async () => {
         restoreModalStyle();
         const defaultParams = gcDefaultParameters ? collectDefaultParameters() : null;
-        for (const part of [gc, ...ecs, mf]) {
-            if (!part || !defaultParams) continue;
-            if (Object.keys(defaultParams).length) part.packet.scientific_metadata.default_parameters = defaultParams;
-            else delete part.packet.scientific_metadata.default_parameters;
+        if (defaultParams) {
+            if (Object.keys(defaultParams).length) opts.parentMeta.default_parameters = defaultParams;
+            else delete opts.parentMeta.default_parameters;
         }
         if (gc) collectPacketEdits('gc', gc);
         ecs.forEach((ec, i) => collectPacketEdits(`ec${i}`, ec));
@@ -1078,7 +1149,6 @@ function finalizePacket(part, prepareRes) {
         reviewed_by: currentUserState.orcid || currentUserState.username || 'unknown',
         files: per_file,
     };
-    setSampleRoles(packet, prepareRes);
     return {
         dsid: part.prep?.dsid || null,
         dataset_fields: packet.dataset_fields,
@@ -1335,7 +1405,7 @@ async function setStatusPayload(set, gcDsid) {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots, gcInstrument, gcStream, useNewestCalibration, parentMeta } = opts;
     // What the upload is called in messages and on its QR label: the parent's name, which the
     // server takes from the GC dataset, or the first EC dataset without GC (as edited in the preview).
     const uploadName = (gc || ecs[0]).packet.dataset_fields.dataset_name;
@@ -1364,6 +1434,10 @@ async function executeConfirmAndUpload(opts) {
             gc: gc ? finalizePacket(gc, prepareRes) : null,
             ecs: ecs.map(ec => finalizePacket(ec, prepareRes)),
             mf: mf ? finalizePacket(mf, prepareRes) : null,
+            gc_instrument: gc && gcInstrument ? gcInstrument.id : null,
+            gc_stream: gcStream,
+            use_newest_calibration: !!useNewestCalibration,
+            parent_metadata: parentMeta,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
         const gcMfid = confirmRes.gc?.dataset_mfid || null;

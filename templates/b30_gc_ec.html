@@ -4,7 +4,7 @@
 {% block content %}
 <h1>B30 - Gas Chromatography / Electrochemistry Upload</h1>
 
-{% from "partials/ec_sample_forms.html" import electrolyte_form, sample_form %}
+{% from "partials/ec_sample_forms.html" import electrolyte_form, sample_form, printer_controls %}
 <div class="tab-bar" style="display:flex; gap:8px; margin-bottom:12px;">
   <button class="btn tab-btn active" type="button" data-tab="tab-entry" onclick="switchTab('tab-entry')">Entry</button>
   <button class="btn tab-btn" type="button" data-tab="tab-electrolyte" onclick="switchTab('tab-electrolyte')">Electrolyte</button>
@@ -93,6 +93,26 @@
                         references and the chromatograms (.ASC) of its runs form one set. One set is uploaded at a time.
                     </p>
                 </div>
+                <div class="params-row">
+                    <div class="form-group">
+                        <label for="gc-instrument">GC instrument <span class="help-text">(required with GC files)</span></label>
+                        <select id="gc-instrument">
+                            <option value="" selected>Select GC instrument…</option>
+                            {% for instrument in gc_instruments %}
+                            <option value="{{ instrument.id }}">{{ instrument.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <p class="help-text">The GC dataset is filed under this instrument and linked to its latest calibration from before the run.</p>
+                    </div>
+                    <div class="form-group">
+                        <label for="gc-stream">Stream analyzed by the GC</label>
+                        <select id="gc-stream">
+                            {% for stream in gc_streams %}
+                            <option value="{{ stream }}"{% if stream == default_gc_stream %} selected{% endif %}>{{ stream|capitalize }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
                 <div id="gc-set-plan" class="hidden"></div>
 
                 <div class="form-group" style="margin-top:14px;">
@@ -173,7 +193,7 @@
             <div class="params-grid">
                 {% for field in section.fields %}
                 {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}
-                <div class="form-group{% if field.type == 'sample' %} span-2{% endif %}"{% if field.requires %} data-requires-field="{{ field.requires.field }}" data-requires-value="{{ field.requires.value }}"{% endif %}>
+                <div class="form-group{% if field.type == 'sample' %} span-2{% endif %}"{% if field.requires %} data-requires-section="{{ section.key }}" data-requires-field="{{ field.requires.field }}" data-requires-value="{{ field.requires.value }}"{% endif %}>
                     <label for="{{ field_id }}">{{ field.label }}</label>
                     {% if field.type == 'select' %}
                     <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}" onchange="ddUpdateVisibility()">
@@ -205,6 +225,7 @@
             <div class="dataset-saved-id" id="dd-created-id"></div>
         </div>
     </section>
+    {{ printer_controls('dd-printer', 'dd-print', 'printDefaultDataset()') }}
 </div>
 {% endblock %}
 

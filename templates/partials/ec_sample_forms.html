@@ -126,10 +126,11 @@
         {% if spec.file_groups %}
         <div class="subsection-divider"></div>
         <div class="subsection-header">Files <span class="help-text">(optional, uploaded into the record dataset)</span></div>
+        {% if spec.file_help %}<p class="help-text">{{ spec.file_help }}</p>{% endif %}
         {% for group in spec.file_groups %}
         <div class="form-group">
             <label for="{{ prefix }}-files-{{ group.key }}">{{ group.label }}</label>
-            <input type="file" id="{{ prefix }}-files-{{ group.key }}" data-group="{{ group.key }}" multiple accept="{{ spec.file_accept or '' }}">
+            <input type="file" id="{{ prefix }}-files-{{ group.key }}" data-group="{{ group.key }}" multiple{% if spec.file_accept %} accept="{{ spec.file_accept }}"{% endif %}>
         </div>
         {% endfor %}
         <div id="{{ prefix }}-progress"></div>

@@ -173,9 +173,11 @@ describe("parseGcLogText", () => {
     expect(fid.injection_count).toBe(2)
     expect(fid.first_injection_timestamp).toBe("2024-04-15T10:20:30")
     expect(fid.last_injection_timestamp).toBe("2024-04-15T10:30:00")
-    expect(fid.injection_volume_uL).toBeNull()
-    expect(fid.carrier_gas).toBeNull()
-    expect(fid.product_gas_flow_rate_sccm).toBeNull()
+    // Stored elsewhere now (default dataset), so not offered here.
+    expect(Object.keys(fid)).toEqual([
+      "log_file", "first_run", "injection_count", "first_injection_timestamp", "last_injection_timestamp",
+    ])
+    expect(typeof fid.first_run).toBe("string")
 
     const tcd = meta.TCD as Record<string, unknown>
     expect(tcd.log_file).toBe("run_log_01.log")
@@ -250,12 +252,17 @@ describe("parseBiologicMptBytes", () => {
     expect(meta.device).toBe("VSP-300")
     expect(meta.channel).toBe("1")
     expect(meta.software).toBe("EC-Lab for windows v11.30")
-    expect(meta.electrode_surface_area_cm2).toBe(4.0)
+    // The sample links and the default dataset describe the cell, not the EC-Lab header.
+    for (const key of [
+      "anode_material", "cathode_material", "electrolyte", "initial_state", "comments",
+      "electrode_surface_area_cm2", "reference_electrode", "reference_electrode_potential_V_vs_SHE",
+      "ir_compensation_ohm", "cell_temperature_C",
+    ]) {
+      expect(meta).not.toHaveProperty(key)
+    }
     expect(meta.point_count).toBe(5)
     expect(meta.duration_s).toBe(4.0)
     expect(meta.sampling_interval_s).toBe(1.0)
-    expect(meta.reference_electrode).toBeNull()
-    expect(meta.ir_compensation_ohm).toBeNull()
   })
 
   it("parses timestamp without fractional seconds", () => {

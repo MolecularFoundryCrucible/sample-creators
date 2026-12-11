@@ -35,6 +35,13 @@ const cell = (flow: number, setpoint: number, gas: string) => [
 ]
 
 describe("parseMassFlowText", () => {
+  it("reads the temperature whatever the unit in its header is written as", () => {
+    const text = file([1], [[...cell(5, 5, "CO2"), "397.5", "NA", "NA", "NaN", ""]])
+      .replace("Temperature [M-0C]_1", "Temperature [\u00b0C]_1")
+    const preview = (parseMassFlowText(text, NAME, text.length)!.scientific_metadata as any)[MASS_FLOW_PREVIEW_KEY]
+    expect(preview.controllers["1"].mean_temperature_c).toBe(26.62)
+  })
+
   it("summarises every controller found and reads the start from the file name", () => {
     const rows = [
       [...cell(5, 5, "CO2"), ...cell(0, 0, "Ar"), "397.5", "NA", "NA", "NaN", ""],

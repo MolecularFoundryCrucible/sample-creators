@@ -225,7 +225,7 @@ B30_XPS_CONFIG = {
 # Sample types created next to electrolytes. Each becomes a sample of `sample_type` plus a record
 # dataset (`<sample_type> record`) holding the fields below; "description" goes on the sample
 # itself. Field types: text, textarea, number (stored as a number), date (YYYY-MM-DD), select
-# (`options` as [value, label]). `file_groups` upload into the record dataset, one folder each.
+# (`options` as [value, label]). `file_groups` upload into the record dataset, one folder each; `file_help` is shown above them, `file_accept` (optional) limits the file picker.
 # Fields follow the first GC-EC design; scientists will review them after release.
 EC_SAMPLE_TYPES = {
     "cell_design": {
@@ -242,8 +242,11 @@ EC_SAMPLE_TYPES = {
             {"key": "anode_endplate", "label": "Anode Endplate"},
             {"key": "cathode_endplate", "label": "Cathode Endplate"},
             {"key": "gaskets", "label": "Gaskets"},
+            {"key": "electrodes", "label": "Electrodes"},
+            {"key": "other", "label": "Other Files"},
         ],
-        "file_accept": ".sldprt,.stl,.step,.stp,.igs,.iges,.pdf,.png,.jpg,.jpeg",
+        "file_help": "Any file type is accepted. Original CAD files (e.g. .sldprt, .sldasm) and exported "
+                     "formats (e.g. .stl, .step) are both welcome, as are drawings and photos.",
     },
     "membrane": {
         "label": "Membrane",

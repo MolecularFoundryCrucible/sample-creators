@@ -214,6 +214,7 @@ class B30GcEcTests(unittest.TestCase):
                 "scientific_metadata": {"technique": "gas chromatography", "gc_set": {"runs": 2}},
                 "keywords": ["FID", "TCD"],
             },
+            "gc_instrument": "b30_sri_gc1",
             **materials,
         }
         if with_ec:
@@ -269,7 +270,8 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(rec["measurement"], "GC-EC Experiment")
         self.assertEqual(rec["data_type"], "GC-EC Set")
         self.assertEqual(rec["instrument_mfid"], INSTRUMENT_MFID)
-        self.assertEqual(rec["scientific_metadata"]["gc_set"], {"runs": 2})
+        self.assertEqual(rec["scientific_metadata"]["GC"]["runs"], 2)
+        self.assertNotIn("gc_set", rec["scientific_metadata"])
         self.assertEqual(rec["scientific_metadata"]["children"], {"gc": "20260924_01_testing", "ec": ["EC"], "gc_coupled_ec": []})
         self.assertEqual(set(rec["keywords"]), {"FID", "TCD", "CO2RR"})
 
@@ -288,6 +290,7 @@ class B30GcEcTests(unittest.TestCase):
                    "scientific_metadata": {"sample_roles": roles, "gc_set": {"first_run": "r1"}}},
             "ec": {"dataset_fields": {"dataset_name": "TEST_roles_EC"},
                    "scientific_metadata": {"sample_roles": roles, "anode_material": "Ir/Ta foil"}},
+            "gc_instrument": "b30_sri_gc1",
             **materials,
         }
         data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
@@ -431,7 +434,7 @@ class B30GcEcTests(unittest.TestCase):
         res = self.confirm_ecs([self.ec_payload("CV_run", "Cyclic Voltammetry", False),
                                 self.ec_payload("CP_run", "Chronopotentiometry", True)],
                                gc={"dataset_fields": {"dataset_name": "20260924_01_testing"},
-                                   "dsid": body["gc"]["dataset_mfid"]})
+                                   "dsid": body["gc"]["dataset_mfid"]}, gc_instrument="b30_sri_gc1")
         data = res.get_json()
         children = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]["children"]
         self.assertEqual(children["gc_coupled_ec"], ["CP_run"])
@@ -646,7 +649,7 @@ class B30GcEcTests(unittest.TestCase):
         self.calibration("other instrument", "2026-01-25T09:00:00", instrument="0tmfg17radzgf000w544pxmwex")
 
         res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
-            "gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03",
+            "gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1",
         })
         self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], in_force)
 
@@ -658,6 +661,133 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(self.store["datasets"][gc_dsid]["scientific_metadata"]["calibration_dataset_mfid"], in_force)
         # Only the GC dataset is calibrated; the parent and EC datasets are not linked to it.
         self.assertEqual([c for p, c in self.store["dataset_links"] if p == in_force], [gc_dsid])
+
+    GC2 = "0tnvwym1whst3000t7cvje7ew4"
+
+    def test_only_the_calibration_of_the_selected_gc_is_linked(self):
+        gc1_cal = self.calibration("gc1", "2026-01-20T09:00:00")
+        gc2_cal = self.calibration("gc2 older", "2026-01-10T09:00:00", instrument=self.GC2)
+        self.calibration("gc2 after the run", "2026-02-01T09:00:00", instrument=self.GC2)
+        timestamp = {"gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03"}
+
+        for chosen, expected in (("b30_sri_gc1", gc1_cal), ("b30_sri_gc2", gc2_cal)):
+            with self.subTest(chosen=chosen):
+                res = self.client.post("/b30-gc-ec/api/prepare-preview", json={**timestamp, "gc_instrument": chosen})
+                self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], expected)
+        # Without an instrument the preview shows no calibration rather than guessing one.
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json=timestamp)
+        self.assertIsNone(res.get_json()["calibration"])
+
+        body = self.confirm(self.materials())
+        data = body.get_json()
+        self.assertEqual(data["calibration"]["dataset_mfid"], gc1_cal)
+
+    def test_confirm_records_the_gc_instrument_and_stream_and_files_the_gc_dataset_under_it(self):
+        gc2_cal = self.calibration("gc2", "2026-01-10T09:00:00", instrument=self.GC2)
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "gc2_set", "timestamp": "2026-01-27T17:37:03"},
+                   "scientific_metadata": {"gc_set": {}}},
+            "gc_instrument": "b30_sri_gc2", "gc_stream": "anode",
+            "ec": {"dataset_fields": {"dataset_name": "EC", "measurement": "Chronoamperometry"}},
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        gc = self.store["datasets"][data["gc"]["dataset_mfid"]]
+        self.assertEqual(gc["instrument_mfid"], self.GC2)
+        self.assertEqual(gc["scientific_metadata"]["gc_instrument_mfid"], self.GC2)
+        self.assertEqual(gc["scientific_metadata"]["gc_instrument_name"], "b30 - SRI GC #2 N11486")
+        self.assertEqual(gc["scientific_metadata"]["gc_stream"], "anode")
+        self.assertEqual(data["calibration"]["dataset_mfid"], gc2_cal)
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]
+        self.assertEqual({k: parent["scientific_metadata"]["GC"][k] for k in ("stream", "instrument_mfid", "instrument_name")},
+                         {"stream": "anode", "instrument_mfid": self.GC2, "instrument_name": "b30 - SRI GC #2 N11486"})
+        self.assertEqual(parent["instrument_mfid"], INSTRUMENT_MFID)
+        self.assertNotIn("gc_stream", self.store["datasets"][data["ec"]["dataset_mfid"]]["scientific_metadata"] or {})
+
+    def test_the_stream_defaults_to_cathode_and_a_gc_needs_a_known_instrument(self):
+        data = self.confirm(self.materials()).get_json()
+        meta = self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual(meta["gc_stream"], "cathode")
+
+        before = len(self.store["datasets"])
+        gc = {"dataset_fields": {"dataset_name": "x"}}
+        for body, message in (({"gc": gc}, "Select the GC instrument"),
+                              ({"gc": gc, "gc_instrument": "nope"}, "Unknown GC instrument"),
+                              ({"gc": gc, "gc_instrument": "b30_sri_gc1", "gc_stream": "middle"}, "gc_stream must be")):
+            with self.subTest(message=message):
+                res = self.client.post("/b30-gc-ec/api/confirm-upload", json=body)
+                self.assertEqual(res.status_code, 400)
+                self.assertIn(message, res.get_json()["error"])
+        self.assertEqual(len(self.store["datasets"]), before)
+        # EC-only uploads need neither.
+        ec = {"ec": {"dataset_fields": {"dataset_name": "EC"}}}
+        self.assertEqual(self.client.post("/b30-gc-ec/api/confirm-upload", json=ec).status_code, 200)
+
+    def test_a_calibration_after_the_run_is_offered_and_used_only_when_chosen(self):
+        in_force = self.calibration("in force", "2026-01-20T09:00:00")
+        later = self.calibration("later", "2026-02-01T09:00:00")
+        self.calibration("other gc, newest", "2026-03-01T09:00:00", instrument=self.GC2)
+        timestamp = {"gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1"}
+        body = self.client.post("/b30-gc-ec/api/prepare-preview", json=timestamp).get_json()
+        self.assertEqual(body["calibration"]["dataset_mfid"], in_force)
+        self.assertEqual(body["newer_calibration"]["dataset_mfid"], later)
+
+        for choice, expected in ((False, in_force), (True, later)):
+            with self.subTest(use_newest=choice):
+                res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                    "gc": {"dataset_fields": {"dataset_name": f"set_{choice}", "timestamp": "2026-01-27T17:37:03"},
+                           "scientific_metadata": {"gc_set": {}}},
+                    "gc_instrument": "b30_sri_gc1", "use_newest_calibration": choice,
+                })
+                self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], expected)
+
+    def test_no_newer_calibration_is_offered_when_the_one_in_force_is_the_newest(self):
+        self.calibration("in force", "2026-01-20T09:00:00")
+        res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+            "gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1"})
+        self.assertIsNone(res.get_json()["newer_calibration"])
+
+    def test_parent_metadata_is_saved_on_the_parent_only(self):
+        roles = {"anode": "A", "cathode": "C"}
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "set"}, "scientific_metadata": {"gc_set": {}}},
+            "ec": {"dataset_fields": {"dataset_name": "EC"}, "scientific_metadata": {"technique": "x"}},
+            "gc_instrument": "b30_sri_gc1",
+            "parent_metadata": {"sample_roles": roles, "comments": "hello",
+                                "default_parameters_dataset_mfid": "0t" + "d" * 24,
+                                "default_parameters": {"cell": {"type": "flow cell"}}, "stray": 1},
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertEqual({k: parent[k] for k in ("sample_roles", "comments", "cell")},
+                         {"sample_roles": roles, "comments": "hello", "cell": {"type": "flow cell"}})
+        self.assertNotIn("default_parameters", parent)
+        self.assertEqual(parent["default_parameters_dataset_mfid"], "0t" + "d" * 24)
+        self.assertNotIn("stray", parent)
+        for child in ("gc", "ec"):
+            meta = self.store["datasets"][data[child]["dataset_mfid"]]["scientific_metadata"] or {}
+            for key in ("sample_roles", "comments", "default_parameters", "default_parameters_dataset_mfid"):
+                self.assertNotIn(key, meta)
+        bad = self.client.post("/b30-gc-ec/api/confirm-upload", json={"ecs": [], "parent_metadata": "x"})
+        self.assertEqual(bad.status_code, 400)
+
+    def test_page_offers_both_gcs_unselected_and_the_cathode_stream_by_default(self):
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        self.assertIn('<option value="" selected>Select GC instrument', html)
+        self.assertIn('<option value="b30_sri_gc1">b30 - SRI GC #1 N10754</option>', html)
+        for n, name in ((2, "N11486"), (3, "N9825"), (4, "N10752"), (5, "N10753")):
+            self.assertIn(f'<option value="b30_sri_gc{n}">b30 - SRI GC #{n} {name}</option>', html)
+        self.assertIn('<option value="cathode" selected>Cathode</option>', html)
+        self.assertIn('<option value="anode">Anode</option>', html)
+
+    def test_gc_sets_of_either_gc_are_found_when_checking_set_status(self):
+        gc2_set = cruc_client.datasets.create(Dataset(
+            dataset_name="a", project_id="proj-1", owner=self.orcid, instrument_mfid=self.GC2,
+            measurement="Gas Chromatography"))["dataset_mfid"]
+        self.store["files"][gc2_set] = [{"mfid": "F" + "1" * 25, "filename": "a_FID.LOG", "sha256_hash": "1" * 64}]
+        result = self.status([self.set_payload("a", {"a_FID.LOG": "1" * 64})])
+        self.assertEqual(result["a"]["gc_dsid"], gc2_set)
 
     def test_a_dataset_with_measurement_calibration_also_counts(self):
         cal = self.calibration("by measurement", "2026-01-20T09:00:00", measurement="Calibration", data_type=None)
@@ -675,7 +805,7 @@ class B30GcEcTests(unittest.TestCase):
         self.calibration("later", "2026-02-01T09:00:00")
         data = self.confirm(self.materials()).get_json()
         self.assertIsNone(data["calibration"])
-        self.assertIn("No GC calibration", data["calibration_warning"])
+        self.assertIn("No calibration of", data["calibration_warning"])
         self.assertNotIn("calibration_dataset_mfid", self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"])
 
     def test_a_failed_calibration_link_is_a_warning_not_an_error(self):
@@ -769,9 +899,18 @@ class B30GcEcTests(unittest.TestCase):
 
     def test_sample_tabs_keep_the_printer_apart_and_hide_three_electrode_fields(self):
         html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
-        # One printer section per sample tab (electrolyte and the sample types), outside the details.
-        self.assertEqual(html.count('class="section ec-printer-section"'), html.count('class="tab-panel"') - 2)
-        self.assertEqual(html.count('data-requires-field="electrode_configuration" data-requires-value="three-electrode"'), 3)
+        # One printer section per tab except the entry tab (electrolyte, the sample types and the
+        # default dataset), outside the details.
+        self.assertEqual(html.count('class="section ec-printer-section"'), html.count('class="tab-panel"') - 1)
+        self.assertIn('id="dd-print"', html)
+
+    def test_cell_design_takes_any_cad_file_in_electrode_and_other_groups(self):
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        for group in ("anode_endplate", "cathode_endplate", "gaskets", "electrodes", "other"):
+            self.assertIn(f'id="ec-cell_design-files-{group}"', html)
+        self.assertIn("Original CAD files", html)
+        self.assertNotIn(" accept=", html.split('id="ec-cell_design-files-gaskets"')[1].split(">")[0])
+        self.assertEqual(html.count('data-requires-section="electrode_configuration" data-requires-field="configuration" data-requires-value="three-electrode"'), 3)
 
     def test_every_sample_slot_is_linked_to_all_three_datasets(self):
         slots = {f"{role}_sample_mfid": self.sample(role) for role in
@@ -783,7 +922,7 @@ class B30GcEcTests(unittest.TestCase):
 
     def default_metadata(self, cell, anolyte, extra=None):
         return {"cell": {"sample_mfid": cell, "type": "MEA cell", "torque": "0.1", "torque_unit": "N m"},
-                "electrode_configuration": "two-electrode",
+                "electrode_configuration": {"configuration": "two-electrode"},
                 "GC": {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"},
                 "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte, "gasket_material": ""},
                 **(extra or {})}
@@ -800,7 +939,7 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(rec["project_id"], "proj-1")
         self.assertEqual(rec["scientific_metadata"], {
             "cell": {"sample_mfid": cell, "type": "MEA cell", "torque": "0.1", "torque_unit": "N m"},
-            "electrode_configuration": "two-electrode",
+            "electrode_configuration": {"configuration": "two-electrode"},
             "GC": {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"},
             "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte},
         })
@@ -808,18 +947,19 @@ class B30GcEcTests(unittest.TestCase):
 
     def test_reference_electrode_fields_are_only_saved_for_a_three_electrode_setup(self):
         cell, anolyte, reference = self.sample("Cell"), self.sample("Anolyte"), self.sample("Reference")
-        reference_fields = {"ir_compensation_ohm": "5.2",
-                            "reference_electrode": {"sample_mfid": reference, "potential_V_vs_SHE": "0.197"}}
         for configuration, kept in (("two-electrode", False), ("three-electrode", True)):
             with self.subTest(configuration=configuration):
+                group = {"configuration": configuration, "ir_compensation_ohm": "5.2",
+                         "reference_electrode_mfid": reference, "reference_electrode_potential_V_vs_SHE": "0.197"}
                 res = self.client.post("/b30-gc-ec/api/default-datasets", json={
                     "dataset_name": "TEST_defaults", "scientific_metadata": self.default_metadata(
-                        cell, anolyte, {**reference_fields, "electrode_configuration": configuration})})
+                        cell, anolyte, {"electrode_configuration": group})})
                 self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
                 dsid = res.get_json()["dataset_mfid"]
                 meta = self.store["datasets"][dsid]["scientific_metadata"]
-                self.assertEqual("reference_electrode" in meta, kept)
-                self.assertEqual("ir_compensation_ohm" in meta, kept)
+                self.assertEqual(set(meta["electrode_configuration"]), {
+                    "configuration", "ir_compensation_ohm", "reference_electrode_mfid",
+                    "reference_electrode_potential_V_vs_SHE"} if kept else {"configuration"})
                 self.assertEqual((reference, dsid) in self.store["sample_datasets"], kept)
 
     def test_default_parameters_are_validated_and_samples_must_be_in_the_project(self):
@@ -863,20 +1003,44 @@ class B30GcEcTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": bad}).status_code, status)
 
+    def test_a_default_dataset_in_the_earlier_layout_loads_in_todays(self):
+        reference = self.sample("Reference")
+        dsid = cruc_client.datasets.create(Dataset(
+            dataset_name="old", project_id="proj-1", owner=self.orcid, measurement="GC-EC default parameters"))["dataset_mfid"]
+        self.store["datasets"][dsid]["scientific_metadata"] = {
+            "electrode_configuration": "three-electrode", "ir_compensation_ohm": "5.2",
+            "reference_electrode": {"sample_mfid": reference, "potential_V_vs_SHE": "0.197"}}
+        res = self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": dsid}).get_json()
+        self.assertEqual(res["slots"], {"reference_electrode": reference})
+        self.assertEqual(res["parameters"], {"electrode_configuration": {
+            "configuration": "three-electrode", "ir_compensation_ohm": "5.2",
+            "reference_electrode_potential_V_vs_SHE": "0.197"}})
+
     def test_parent_records_the_default_parameters_used(self):
         body = {"gc": {"dataset_fields": {"dataset_name": "TEST_set"},
-                       "scientific_metadata": {"default_parameters_dataset_mfid": "0t" + "d" * 24, "gc_set": {}}}}
+                       "scientific_metadata": {"default_parameters_dataset_mfid": "0t" + "d" * 24, "gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1"}
         data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
         parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
         self.assertEqual(parent["default_parameters_dataset_mfid"], "0t" + "d" * 24)
 
     def test_parent_and_children_keep_the_edited_default_parameters(self):
-        params = {"cell": {"type": "flow cell"}, "electrode_configuration": "two-electrode"}
+        params = {"cell": {"type": "flow cell"}, "electrode_configuration": {"configuration": "two-electrode"},
+                  "GC": {"carrier_gas_1": "Ar"}}
         body = {"gc": {"dataset_fields": {"dataset_name": "TEST_set"},
-                       "scientific_metadata": {"default_parameters": params, "gc_set": {}}}}
+                       "scientific_metadata": {"gc_set": {"first_run": "r1"}}},
+                "gc_instrument": "b30_sri_gc1", "parent_metadata": {"default_parameters": params}}
         data = self.client.post("/b30-gc-ec/api/confirm-upload", json=body).get_json()
-        self.assertEqual(self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]["default_parameters"], params)
-        self.assertEqual(self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"]["default_parameters"], params)
+        parent = self.store["datasets"][data["parent"]["dataset_mfid"]]["scientific_metadata"]
+        # The sections sit directly in the parent, the GC setup is one group with the GC set's summary.
+        self.assertEqual(parent["cell"], {"type": "flow cell"})
+        self.assertEqual(parent["electrode_configuration"], {"configuration": "two-electrode"})
+        self.assertEqual(parent["GC"]["carrier_gas_1"], "Ar")
+        self.assertEqual(parent["GC"]["first_run"], "r1")
+        self.assertNotIn("default_parameters", parent)
+        child = self.store["datasets"][data["gc"]["dataset_mfid"]]["scientific_metadata"]
+        self.assertNotIn("default_parameters", child)
+        self.assertNotIn("cell", child)
 
     # ingestion-status
 

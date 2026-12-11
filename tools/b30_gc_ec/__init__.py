@@ -48,6 +48,19 @@ CARD_TITLE = "B30 GC / Electrochemistry Upload"
 CARD_DESCRIPTION = "Upload one GC set (FID/TCD logs, control file, chromatograms) from a folder and/or Bio-Logic EC-Lab (.mpt) files (each flagged as coupled with the GC data or not) and an optional LabVIEW mass flow (.txt) file, grouped under a GC-EC parent dataset and linked to the electrode/electrolyte samples."
 INSTRUMENT_ID = "gc-b30-001"
 INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
+# The GCs a GC set can come from. The user picks one by name; its (production) MFID sets the
+# instrument of the GC dataset and decides whose calibration is linked. Resolve MFIDs with
+# instrument_mfid() while handling a request, as staging maps them to its own instruments.
+GC_INSTRUMENTS = (
+    {"id": "b30_sri_gc1", "name": "b30 - SRI GC #1 N10754", "mfid": "0tmfg17radzgf000w544pxmwer"},
+    {"id": "b30_sri_gc2", "name": "b30 - SRI GC #2 N11486", "mfid": "0tnvwym1whst3000t7cvje7ew4"},
+    {"id": "b30_sri_gc3", "name": "b30 - SRI GC #3 N9825", "mfid": "06h66106d1r6sc9sbjjx0zr6qc"},
+    {"id": "b30_sri_gc4", "name": "b30 - SRI GC #4 N10752", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
+    {"id": "b30_sri_gc5", "name": "b30 - SRI GC #5 N10753", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
+)
+# Which stream the GC analyzes; recorded as gc_stream.
+GC_STREAMS = ("cathode", "anode")
+DEFAULT_GC_STREAM = "cathode"
 INGESTOR = ""
 UI_MODE = "preview"
 # The mass flow .txt is uploaded without ingestion until crucible-ingestion has an ingestor for
@@ -96,6 +109,8 @@ def page():
     return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
                            parallel_ingestion=api_merges_nested_metadata(),
                            sample_slots=SAMPLE_SLOTS, ec_sample_types=EC_SAMPLE_TYPES,
+                           gc_instruments=GC_INSTRUMENTS, gc_streams=GC_STREAMS,
+                           default_gc_stream=DEFAULT_GC_STREAM,
                            default_dataset_sections=DEFAULT_DATASET_SECTIONS)
 
 
@@ -133,6 +148,22 @@ MATERIAL_SPECS = tuple((role, label, f"{role}_sample_mfid") for role, label in S
 def _clean(data: dict, key: str) -> str:
     value = data.get(key)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _gc_instrument(data: dict, required: bool) -> tuple[dict | None, str | None]:
+    """The GC instrument the request names (by id), or the problem with it."""
+    chosen = _clean(data, "gc_instrument")
+    if not chosen:
+        return None, "Select the GC instrument" if required else None
+    found = next((i for i in GC_INSTRUMENTS if i["id"] == chosen), None)
+    return (found, None) if found else (None, f"Unknown GC instrument '{chosen}'")
+
+
+def _gc_stream(data: dict) -> tuple[str | None, str | None]:
+    stream = _clean(data, "gc_stream") or DEFAULT_GC_STREAM
+    if stream not in GC_STREAMS:
+        return None, f"gc_stream must be one of: {', '.join(GC_STREAMS)}"
+    return stream, None
 
 
 def _existing_child(anchor_dsid: str | None, filename: str, project_id: str, is_mass_flow: bool,
@@ -201,6 +232,10 @@ def prepare_preview():
     if err:
         return err
     data = request.get_json(silent=True) or {}
+    # The preview works without a GC instrument (it then shows no calibration); the upload needs one.
+    gc_instrument, problem = _gc_instrument(data, required=False)
+    if problem:
+        return jsonify({"error": problem}), 400
 
     # Material samples are optional; the ones given must exist in the selected project.
     resolved_materials = {}
@@ -287,13 +322,18 @@ def prepare_preview():
     mf_file = _file_state(mf_dsid, mf_filename, mf_sha256) if mf_reused and mf_filename else None
 
     try:
-        calibration = _calibration_summary(_calibration_for(data.get("gc_timestamp")))
+        before, newest = (_calibration_for(data.get("gc_timestamp"), gc_instrument["mfid"], both=True)
+                          if gc_instrument else (None, None))
+        calibration = _calibration_summary(before)
+        # Offered only when the newest calibration is a different, later one than the default.
+        newer_calibration = _calibration_summary(newest if newest and newest is not before else None)
     except Exception as e:
         logger.warning(f"Failed looking up the GC calibration: {e}")
-        calibration = None
+        calibration = newer_calibration = None
 
     return jsonify({
         "calibration": calibration,
+        "newer_calibration": newer_calibration,
         "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused} if (gc_sha256 or known_gc_dsid) else None,
         # One entry per EC file, in the order given; "ec" is the first, for single-file callers.
         "ecs": ecs,
@@ -315,12 +355,12 @@ def _ec_inputs(data: dict) -> list[dict]:
     return inputs
 
 
-def _save_dataset(user: dict, payload: dict) -> tuple[str, bool]:
+def _save_dataset(user: dict, payload: dict, prod_instrument_mfid: str = INSTRUMENT_MFID) -> tuple[str, bool]:
     fields = payload.get("dataset_fields") or {}
     return create_or_update_dataset(
         orcid=user["orcid"],
         project_id=user["selected_project"],
-        prod_instrument_mfid=INSTRUMENT_MFID,
+        prod_instrument_mfid=prod_instrument_mfid,
         dsid=_clean(payload, "dsid") or None,
         dataset_name=fields.get("dataset_name"),
         measurement=fields.get("measurement"),
@@ -338,8 +378,13 @@ PARENT_DATA_TYPE = "GC-EC Set"
 # App-written flag on each EC dataset: true when the run is to be paired with the GC data (the
 # page presets it for chronopotentiometry/-amperometry; CV and other techniques default to false).
 GC_COUPLED_KEY = "gc_coupled"
-# Upload-level metadata copied from the GC child onto the parent.
-PARENT_METADATA_KEYS = ("sample_roles", "default_parameters_dataset_mfid", "default_parameters", "comments", "gc_set")
+# App-written on the GC dataset (and copied to the parent): the GC it came from and the stream it analyzed.
+GC_INSTRUMENT_KEY = "gc_instrument_mfid"
+GC_INSTRUMENT_NAME_KEY = "gc_instrument_name"
+GC_STREAM_KEY = "gc_stream"
+# Set-level keys the page sends once as parent_metadata, not on every child.
+PARENT_ONLY_KEYS = ("sample_roles", "default_parameters_dataset_mfid", "default_parameters", "comments")
+PARENT_GC_GROUP = "GC"
 
 
 def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_part_of") -> None:
@@ -369,8 +414,11 @@ def _calibration_time(ds: dict):
     return parse_ts(ds.get("timestamp") or ds.get("creation_time"))
 
 
-def _calibration_for(gc_timestamp) -> dict | None:
-    """The instrument's calibration in force at gc_timestamp, or None.
+def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False, newest: bool = False):
+    """The calibration of that GC instrument in force at gc_timestamp, or None.
+
+    both=True returns (in force, newest of the instrument or None) for offering a later one;
+    newest=True returns the instrument's newest calibration, even if after gc_timestamp.
 
     Calibrations can be uploaded late, so they are ordered by their own timestamp (the
     calibration time), not by upload order; the API cannot sort by timestamp.
@@ -378,18 +426,22 @@ def _calibration_for(gc_timestamp) -> dict | None:
     measured = parse_ts(gc_timestamp)
     if measured == parse_ts(None):
         return None
-    inst = instrument_mfid(INSTRUMENT_MFID)
+    inst = instrument_mfid(prod_instrument_mfid)
     found: dict[str, dict] = {}
     for label_field in ("data_type", "measurement"):
         for ds in cruc_client.datasets.list(instrument_mfid=inst, limit=None, **{label_field: CALIBRATION_LABEL}) or []:
             if ds.get("unique_id") and _is_calibration(ds):
                 found[ds["unique_id"]] = ds
-    best = None
+    best = latest = None
     for ds in found.values():
         when = _calibration_time(ds)
         if when <= measured and (best is None or when > _calibration_time(best)):
             best = ds
-    return best
+        if latest is None or when > _calibration_time(latest):
+            latest = ds
+    if both:
+        return best, latest
+    return latest if newest else best
 
 
 def _calibration_summary(ds: dict | None) -> dict | None:
@@ -418,13 +470,36 @@ def _existing_parent(child_mfids: list[str], project_id: str) -> str | None:
     return None
 
 
-def _parent_payload(gc: dict | None, ecs: list[dict], mf: dict | None, dsid: str | None) -> dict:
-    """The parent takes its name, time and upload-level metadata from the GC dataset, or, for an
-    upload without GC files, from the first EC dataset."""
+def _parent_payload(gc: dict | None, ecs: list[dict], mf: dict | None, dsid: str | None,
+                    parent_meta: dict | None = None) -> dict:
+    """The parent takes its name and time from the GC dataset, or, for an upload without GC files,
+    from the first EC dataset. Its set-level metadata (PARENT_ONLY_KEYS) is the page's
+    parent_metadata; a key it lacks falls back to the lead dataset's own.
+
+    The default parameters' sections (cell, anode, ...) sit directly in the metadata, and its GC
+    setup is one "GC" group with the GC set's own summary and the instrument and stream."""
     lead = gc or ecs[0]
     lead_fields = lead.get("dataset_fields") or {}
     lead_meta = lead.get("scientific_metadata") or {}
-    meta = {k: lead_meta[k] for k in PARENT_METADATA_KEYS if k in lead_meta}
+    given = {k: (parent_meta[k] if parent_meta and k in parent_meta else lead_meta[k])
+             for k in PARENT_ONLY_KEYS if (parent_meta and k in parent_meta) or k in lead_meta}
+    default_parameters = given.pop("default_parameters", None)
+    meta = dict(given)
+    gc_group = {}
+    if isinstance(lead_meta.get("gc_set"), dict):
+        gc_group.update(lead_meta["gc_set"])
+    for key, name in ((GC_STREAM_KEY, "stream"), (GC_INSTRUMENT_KEY, "instrument_mfid"),
+                      (GC_INSTRUMENT_NAME_KEY, "instrument_name")):
+        if key in lead_meta:
+            gc_group[name] = lead_meta[key]
+    if isinstance(default_parameters, dict):
+        for key, value in default_parameters.items():
+            if key == PARENT_GC_GROUP and isinstance(value, dict):
+                gc_group.update(value)
+            else:
+                meta.setdefault(key, value)
+    if gc_group:
+        meta[PARENT_GC_GROUP] = gc_group
 
     def names(payloads):
         return [(p.get("dataset_fields") or {}).get("dataset_name") for p in payloads]
@@ -467,6 +542,9 @@ def confirm_upload():
     data = request.get_json(silent=True) or {}
     gc = data.get("gc")
     mf = data.get("mf")
+    parent_meta = data.get("parent_metadata")
+    if parent_meta is not None and not isinstance(parent_meta, dict):
+        return jsonify({"error": "parent_metadata must be an object"}), 400
     # "ecs" is a list of EC dataset payloads; a single "ec" object is accepted as a list of one.
     ecs = data.get("ecs")
     if ecs is None:
@@ -479,6 +557,11 @@ def confirm_upload():
         return jsonify({"error": "mf must be an object"}), 400
     if gc is None and not ecs:
         return jsonify({"error": "gc or at least one EC file is required"}), 400
+    # A GC set needs the GC it was measured on; that decides the dataset's instrument and calibration.
+    gc_instrument, problem = _gc_instrument(data, required=gc is not None)
+    gc_stream, stream_problem = _gc_stream(data)
+    if problem or stream_problem:
+        return jsonify({"error": problem or stream_problem}), 400
 
     sample_ids = [_clean(data, field) for _, _, field in MATERIAL_SPECS]
     sample_ids = list(dict.fromkeys(s for s in sample_ids if s))
@@ -495,15 +578,23 @@ def confirm_upload():
     calibration = None
     if gc:
         try:
-            calibration = _calibration_for(gc_timestamp)
+            # The user can choose the instrument's newest calibration over the one in force at the run.
+            calibration = _calibration_for(gc_timestamp, gc_instrument["mfid"],
+                                           newest=bool(data.get("use_newest_calibration")))
         except Exception as e:
             logger.warning(f"Failed looking up the GC calibration: {e}")
-    if calibration:
-        gc = {**gc, "scientific_metadata": {**(gc.get("scientific_metadata") or {}),
-                                            CALIBRATION_METADATA_KEY: calibration["unique_id"]}}
+        gc_meta = {**(gc.get("scientific_metadata") or {}), GC_STREAM_KEY: gc_stream}
+        try:
+            gc_meta[GC_INSTRUMENT_KEY] = instrument_mfid(gc_instrument["mfid"])
+        except Exception as e:
+            return jsonify({"error": f"Could not resolve the GC instrument: {e}"}), 502
+        gc_meta[GC_INSTRUMENT_NAME_KEY] = gc_instrument["name"]
+        if calibration:
+            gc_meta[CALIBRATION_METADATA_KEY] = calibration["unique_id"]
+        gc = {**gc, "scientific_metadata": gc_meta}
 
-    def save_child(payload):
-        dsid, reused = _save_dataset(user, payload)
+    def save_child(payload, prod_instrument_mfid=INSTRUMENT_MFID):
+        dsid, reused = _save_dataset(user, payload, prod_instrument_mfid)
         return {
             "dataset_mfid": dsid,
             "reused": reused,
@@ -516,14 +607,14 @@ def confirm_upload():
     ec_results = []
     try:
         if gc:
-            results["gc"] = save_child(gc)
+            results["gc"] = save_child(gc, gc_instrument["mfid"])
         ec_results = [save_child(payload) for payload in ecs]
         if mf:
             results["mf"] = save_child(mf)
         children = [*results.values(), *ec_results]
         reused_children = [r["dataset_mfid"] for r in children if r["reused"]]
         parent_dsid = _existing_parent(reused_children, user["selected_project"]) if reused_children else None
-        parent_mfid, parent_reused = _save_dataset(user, _parent_payload(gc, ecs, mf, parent_dsid))
+        parent_mfid, parent_reused = _save_dataset(user, _parent_payload(gc, ecs, mf, parent_dsid, parent_meta))
         results["parent"] = {"dataset_mfid": parent_mfid, "reused": parent_reused, "hub_url": hub_dataset_url(parent_mfid)}
     except CrossProjectError as e:
         return jsonify({"error": str(e)}), 403
@@ -556,7 +647,7 @@ def confirm_upload():
             calibration_warning = f"Could not link the GC dataset to calibration {calibration['unique_id']}: {e}"
             logger.warning(calibration_warning)
     elif gc_timestamp:
-        calibration_warning = "No GC calibration of this instrument was found from before this run."
+        calibration_warning = f"No calibration of {gc_instrument['name']} was found from before this run."
 
     return jsonify({
         "ok": True,
@@ -613,11 +704,13 @@ def _first_run_of(ds: dict) -> str | None:
 
 
 def _project_gc_datasets(project_id: str) -> list[dict]:
-    """This instrument's GC datasets in the project, newest first."""
-    datasets = cruc_client.datasets.list(
-        project_id=project_id, instrument_mfid=instrument_mfid(INSTRUMENT_MFID),
-        measurement=GC_MEASUREMENT, include_metadata=True, limit=None,
-    ) or []
+    """The GC datasets of the project from any of the tool's GC instruments, newest first."""
+    datasets = []
+    for prod_mfid in dict.fromkeys((INSTRUMENT_MFID, *(i["mfid"] for i in GC_INSTRUMENTS))):
+        datasets += cruc_client.datasets.list(
+            project_id=project_id, instrument_mfid=instrument_mfid(prod_mfid),
+            measurement=GC_MEASUREMENT, include_metadata=True, limit=None,
+        ) or []
     gc = []
     for ds in datasets:
         ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
@@ -781,8 +874,8 @@ def _electrode_fields(slot_electrode, slot_electrolyte):
     ]
 
 
-# A field with "requires" is only shown (and saved) while that top-level field has that value.
-_THREE_ELECTRODE = {"field": "electrode_configuration", "value": "three-electrode"}
+# A field with "requires" is only shown (and saved) while that field of its section has that value.
+_THREE_ELECTRODE = {"field": "configuration", "value": "three-electrode"}
 
 DEFAULT_DATASET_SECTIONS = [
     {"key": "cell", "label": "Cell", "fields": [
@@ -795,19 +888,16 @@ DEFAULT_DATASET_SECTIONS = [
         {"key": "torque", "label": "Torque", "type": "text", "placeholder": "e.g. 0.1"},
         {"key": "torque_unit", "label": "Torque Unit", "type": "select", "options": ["N m", "lbf in", "lbf ft"]},
     ]},
-    {"key": "", "label": "Electrode Configuration", "fields": [
-        {"key": "electrode_configuration", "label": "Configuration", "type": "select",
+    # The reference electrode and iR compensation only exist in a three-electrode setup.
+    {"key": "electrode_configuration", "label": "Electrode Configuration", "fields": [
+        {"key": "configuration", "label": "Configuration", "type": "select",
          "options": ["two-electrode", "three-electrode"]},
         {"key": "ir_compensation_ohm", "label": "iR Compensation (Ω)", "type": "text", "placeholder": "e.g. 5.2, n/a",
          "requires": _THREE_ELECTRODE},
-    ]},
-    # Shown under Electrode Configuration ("continues"): the reference electrode only exists in a
-    # three-electrode setup.
-    {"key": "reference_electrode", "label": "Reference Electrode", "continues": True, "fields": [
-        {"key": "sample_mfid", "label": "Reference Electrode MFID", "type": "sample", "slot": "reference_electrode",
-         "requires": _THREE_ELECTRODE},
-        {"key": "potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "text", "placeholder": "e.g. 0.197",
-         "requires": _THREE_ELECTRODE},
+        {"key": "reference_electrode_mfid", "label": "Reference Electrode MFID", "type": "sample",
+         "slot": "reference_electrode", "requires": _THREE_ELECTRODE},
+        {"key": "reference_electrode_potential_V_vs_SHE", "label": "Potential (V vs SHE)", "type": "text",
+         "placeholder": "e.g. 0.197", "requires": _THREE_ELECTRODE},
     ]},
     {"key": "GC", "label": "GC Setup", "fields": [
         {"key": "carrier_gas_1", "label": "Carrier Gas 1", "type": "select", "options": ["Ar", "N2", "He"]},
@@ -823,8 +913,33 @@ DEFAULT_DATASET_SECTIONS = [
 _MAX_TEXT = 2000
 
 
+def _current_default_layout(metadata: dict) -> dict:
+    """Metadata of a default-parameters dataset in today's layout. Earlier datasets kept
+    electrode_configuration and ir_compensation_ohm at the top level and the reference electrode
+    in its own group; they are regrouped under electrode_configuration."""
+    old = metadata.get("electrode_configuration")
+    if not (isinstance(old, str) or "ir_compensation_ohm" in metadata
+            or isinstance(metadata.get("reference_electrode"), dict)):
+        return metadata
+    metadata = dict(metadata)
+    group = dict(metadata.pop("electrode_configuration")) if isinstance(old, dict) else {}
+    if isinstance(old, str):
+        group["configuration"] = old
+    if "ir_compensation_ohm" in metadata:
+        group["ir_compensation_ohm"] = metadata.pop("ir_compensation_ohm")
+    reference = metadata.pop("reference_electrode", None)
+    if isinstance(reference, dict):
+        if "sample_mfid" in reference:
+            group["reference_electrode_mfid"] = reference["sample_mfid"]
+        if "potential_V_vs_SHE" in reference:
+            group["reference_electrode_potential_V_vs_SHE"] = reference["potential_V_vs_SHE"]
+    metadata["electrode_configuration"] = group
+    return metadata
+
+
 def _default_dataset_slots(metadata: dict) -> dict:
     """Sample MFIDs a default-parameters dataset names, by upload slot."""
+    metadata = _current_default_layout(metadata)
     slots = {}
     for section in DEFAULT_DATASET_SECTIONS:
         values = metadata.get(section["key"]) if section["key"] else metadata
@@ -839,6 +954,7 @@ def _default_dataset_slots(metadata: dict) -> dict:
 
 def _default_dataset_parameters(metadata: dict) -> dict:
     """The non-sample values of a default-parameters dataset, shaped like its metadata."""
+    metadata = _current_default_layout(metadata)
     params = {}
     for section in DEFAULT_DATASET_SECTIONS:
         values = metadata.get(section["key"]) if section["key"] else metadata
@@ -867,7 +983,7 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
             # A field hidden by its condition (e.g. the reference electrode of a two-electrode
             # setup) is not saved, whatever the request holds.
             requires = field.get("requires")
-            if requires and str(raw.get(requires["field"]) or "").strip() != requires["value"]:
+            if requires and str(given.get(requires["field"]) or "").strip() != requires["value"]:
                 continue
             value = given.get(field["key"])
             value = value.strip() if isinstance(value, str) else value
