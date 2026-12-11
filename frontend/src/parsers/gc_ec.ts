@@ -73,6 +73,7 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
 
   const runNamePattern = /([A-Za-z]+)(\d+)\.CHR$/i
   const byDetector: Record<string, string[]> = {}
+  const firstRunByDetector: Record<string, string> = {}
 
   for (const line of lines) {
     const fields = line.split("\t")
@@ -102,6 +103,7 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
     const iso = `${year}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(min)}:${pad2(sec)}`
     if (!byDetector[detector]) {
       byDetector[detector] = []
+      firstRunByDetector[detector] = fields[0].trim().replace(/\.CHR$/i, "")
     }
     byDetector[detector].push(iso)
   }
@@ -124,12 +126,10 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
 
     scientificMetadata[detector] = {
       log_file: basename(fileName),
+      first_run: firstRunByDetector[detector],
       injection_count: timestamps.length,
       first_injection_timestamp: firstTs,
       last_injection_timestamp: lastTs,
-      injection_volume_uL: null,
-      carrier_gas: null,
-      product_gas_flow_rate_sccm: null,
     }
   }
 
@@ -174,12 +174,6 @@ function parseMptTimestamp(value: string | null | undefined): string | null {
     return `${year}-${month}-${day}T${hour}:${min}:${sec}.${microseconds}`
   }
   return `${year}-${month}-${day}T${hour}:${min}:${sec}`
-}
-
-function leadingFloat(value: string | null | undefined): number | null {
-  if (!value) return null
-  const match = /[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/.exec(value.trim())
-  return match ? parseFloat(match[0]) : null
 }
 
 // Only chronopotentiometry and chronoamperometry runs are normally paired with the GC data;
@@ -296,21 +290,11 @@ export function parseBiologicMptBytes(
     host: fields["Host"] ?? null,
     potential_control: fields["Potential control"] ?? null,
     electrode_connection: fields["Electrode connection"] ?? null,
-    anode_material: fields["Anode material"] ?? null,
-    cathode_material: fields["Cathode material"] ?? null,
-    electrolyte: fields["Electrolyte"] ?? null,
-    initial_state: fields["Initial state"] ?? null,
-    comments: fields["Comments"] ?? null,
-    electrode_surface_area_cm2: leadingFloat(fields["Electrode surface area"]),
     ewe_control_range: fields["Ewe ctrl range"] ?? null,
     technique_settings: settings,
     point_count: pointCount,
     duration_s: durationS,
     sampling_interval_s: samplingIntervalS,
-    reference_electrode: null,
-    reference_electrode_potential_V_vs_SHE: null,
-    ir_compensation_ohm: null,
-    cell_temperature_C: null,
   }
 
   const datasetFields: Record<string, unknown> = {
