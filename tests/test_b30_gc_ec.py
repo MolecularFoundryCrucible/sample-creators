@@ -747,6 +747,15 @@ class B30GcEcTests(unittest.TestCase):
             "gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1"})
         self.assertIsNone(res.get_json()["newer_calibration"])
 
+    def test_a_set_without_a_timestamp_looks_up_no_calibration(self):
+        self.calibration("in force", "2026-01-20T09:00:00")
+        with self.assertNoLogs("tools.b30_gc_ec", level="WARNING"):
+            res = self.client.post("/b30-gc-ec/api/prepare-preview", json={
+                "gc_sha256": "1" * 64, "gc_timestamp": None, "gc_instrument": "b30_sri_gc1"})
+        body = res.get_json()
+        self.assertIsNone(body["calibration"])
+        self.assertIsNone(body["newer_calibration"])
+
     def test_parent_metadata_is_saved_on_the_parent_only(self):
         roles = {"anode": "A", "cathode": "C"}
         res = self.client.post("/b30-gc-ec/api/confirm-upload", json={

@@ -59,7 +59,7 @@
                 <h2>Samples (Optional)</h2>
                 <p class="help-text">
                     Scan the Crucible sample MFID for each sample used. The samples given are linked to the GC-EC parent
-                    dataset of this upload and its GC and EC children; their roles are recorded as sample_roles.
+                    dataset of this upload and its GC and EC children; their roles are recorded on the parent as sample_roles.
                     Create new samples in the tabs above.
                 </p>
                 <div style="background:#f7fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
@@ -186,10 +186,8 @@
                 <input type="text" id="dd-dataset-name" placeholder="e.g. CO2RR_MEA_cell_default_v1" required style="max-width:480px;">
             </div>
             {% for section in default_dataset_sections %}
-            {% if not section.continues %}
             <div class="subsection-divider"></div>
             <div class="subsection-header">{{ section.label }}</div>
-            {% endif %}
             <div class="params-grid">
                 {% for field in section.fields %}
                 {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}

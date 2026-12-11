@@ -672,7 +672,6 @@ function readMaterialInputs() {
 
 // Crucible sample links carry no role, and two electrodes share a sample_type, so the role of
 // each linked sample in this experiment is recorded as sample_roles (role -> sample MFID).
-// anode_material, cathode_material and electrolyte stay the EC-Lab header text from the .mpt.
 // These set-level values are saved once, on the GC-EC parent (parent_metadata), not on each child.
 function buildParentMetadata(prepareRes, comments) {
     const resolved = prepareRes.resolved_materials || {};
@@ -819,12 +818,9 @@ async function startPreviewAndUpload() {
             const current = prepareRes.calibration;
             const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'})`;
             useNewestCalibration = confirm(
-                `A newer calibration of ${gcInstrument.name} than this run's first injection was found: ${name(newer)}.
-
-` +
-                `Use it instead of ${current ? name(current) : 'no calibration'}?
-
-OK = use the newest calibration, Cancel = keep the one from before the run.`);
+                `A newer calibration of ${gcInstrument.name} than this run's first injection was found: ${name(newer)}.\n\n`
+                + `Use it instead of ${current ? name(current) : 'no calibration'}?\n\n`
+                + 'OK = use the newest calibration, Cancel = keep the one from before the run.');
             if (useNewestCalibration) prepareRes.calibration = newer;
         }
 
@@ -968,7 +964,7 @@ function renderDefaultParameters(prepareRes) {
         <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved on the GC-EC parent as default_parameters.</p>`;
     for (const section of DEFAULT_DATASET_SECTIONS) {
         const given = (section.key ? values[section.key] : values) || {};
-        if (!section.continues) html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
+        html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
         html += '<div class="params-grid">';
         for (const field of section.fields) {
             const id = `dp_${section.key || 'top'}_${field.key}`;

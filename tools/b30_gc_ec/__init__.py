@@ -4,8 +4,9 @@ Each upload is a GC-EC parent dataset with children: an optional GC dataset hold
 (FID/TCD logs, control file, chromatograms) found in a folder, any number of EC datasets (one
 per Bio-Logic EC-Lab .mpt, flagged gc_coupled when the run is to be paired with the GC data),
 and an optional mass flow dataset holding the LabVIEW mass flow
-controller .txt. All are linked to the upload's optional samples (SAMPLE_SLOTS), whose
-roles are recorded as sample_roles. The sample tabs reuse the electrochemistry sample creator
+controller .txt. The GC dataset is filed under the GC instrument the user picks (GC_INSTRUMENTS).
+All are linked to the upload's optional samples (SAMPLE_SLOTS), whose roles are recorded once,
+as sample_roles on the parent. The sample tabs reuse the electrochemistry sample creator
 (tools/electrolyte); the default-parameters dataset is defined by DEFAULT_DATASET_SECTIONS.
 """
 from __future__ import annotations
@@ -425,7 +426,7 @@ def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False
     """
     measured = parse_ts(gc_timestamp)
     if measured == parse_ts(None):
-        return None
+        return (None, None) if both else None
     inst = instrument_mfid(prod_instrument_mfid)
     found: dict[str, dict] = {}
     for label_field in ("data_type", "measurement"):
@@ -705,10 +706,12 @@ def _first_run_of(ds: dict) -> str | None:
 
 def _project_gc_datasets(project_id: str) -> list[dict]:
     """The GC datasets of the project from any of the tool's GC instruments, newest first."""
+    # Staging can map several of them to one instrument; each is listed once.
+    instruments = dict.fromkeys(instrument_mfid(m) for m in (INSTRUMENT_MFID, *(i["mfid"] for i in GC_INSTRUMENTS)))
     datasets = []
-    for prod_mfid in dict.fromkeys((INSTRUMENT_MFID, *(i["mfid"] for i in GC_INSTRUMENTS))):
+    for inst in instruments:
         datasets += cruc_client.datasets.list(
-            project_id=project_id, instrument_mfid=instrument_mfid(prod_mfid),
+            project_id=project_id, instrument_mfid=inst,
             measurement=GC_MEASUREMENT, include_metadata=True, limit=None,
         ) or []
     gc = []
