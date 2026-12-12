@@ -42,6 +42,7 @@ const OS_JUNK = new Set([".ds_store", "thumbs.db", "desktop.ini"])
 // The last FID/TCD token in a log name: "GC_FID.LOG", "20260924_01_testing_TCD.LOG".
 const DETECTOR_TOKEN = /(FID|TCD)(?!.*(?:FID|TCD))/i
 const CON_LOG_ENTRY = /^<CHANNEL\s+\d+\s+POSTRUN\s+LOG\s+FILENAME>=(.*)$/i
+const CON_CHANNEL_1_PORT = /^<CHANNEL\s+1\s+PORT>\s*=\s*(.*)$/i
 
 function lower(name: string): string {
   return name.toLowerCase()
@@ -98,6 +99,15 @@ export function readControlFileLogNames(text: string): string[] {
     if (name && !names.includes(name)) names.push(name)
   }
   return names
+}
+
+/** The "<CHANNEL 1 PORT>=" value of a GC control file, which identifies the GC ("" if absent). */
+export function parseGcControlPort(text: string): string {
+  for (const line of textLines(text)) {
+    const match = CON_CHANNEL_1_PORT.exec(line.trim())
+    if (match) return match[1].trim()
+  }
+  return ""
 }
 
 /** The folder part of a relative path ("" for a file at the top of the selection). */

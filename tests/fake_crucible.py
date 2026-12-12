@@ -16,6 +16,7 @@ from crucible.errors import CrucibleAPIError, RemovedError
 from crucible.models import Dataset, Sample
 from crucible.resources.datasets import DatasetOperations
 from crucible.resources.files import FileOperations
+from crucible.resources.instruments import InstrumentOperations
 from crucible.resources.printer import PrintOperations
 from crucible.resources.projects import ProjectOperations
 from crucible.resources.samples import SampleOperations
@@ -568,6 +569,32 @@ class FakeUsers(_Checked):
     list_projects._deprecated_parameters = (("user_unique_id", "user_ref"),)
 
 
+class FakeInstruments(_Checked):
+    _real = InstrumentOperations
+
+    def __init__(self, store):
+        self.s = store
+
+    def get(self, instrument_ref=None, instrument_id=None, include_metadata=False, include_owner=True,
+            *, instrument_mfid=None, instrument_name=None, include_members=False):
+        if instrument_name is not None:
+            raise RemovedError(removed_message(
+                "Looking up an instrument by instrument_name",
+                "names may repeat, so pass an instrument MFID or instrument_id instead."))
+        refs = [r for r in (instrument_ref, instrument_id, instrument_mfid) if r is not None]
+        if len(refs) != 1:
+            raise ValueError("Provide exactly one instrument reference.")
+        ref = refs[0]
+        if instrument_id is None and is_mfid(ref):
+            if ref not in self.s["instruments"]:
+                raise _http_error(404)
+            return dict(self.s["instruments"][ref])
+        found = [i for i in self.s["instruments"].values() if (i.get("instrument_id") or "").lower() == ref.lower()]
+        if not found:
+            raise IdentifierNotFoundError(f"Instrument not found: {ref}")
+        return dict(found[0])
+
+
 class FakeProjects(_Checked):
     _real = ProjectOperations
 
@@ -606,19 +633,21 @@ class FakePrint(_Checked):
 
 def install(client):
     """Swap the client's resources for fakes. Returns (store, restore)."""
-    names = ("samples", "datasets", "files", "users", "projects", "print", "_request")
+    names = ("samples", "datasets", "files", "users", "projects", "instruments", "print", "_request")
     saved = {name: client.__dict__.get(name) for name in names}
     store = {
         "samples": {}, "links": [], "datasets": {}, "sample_datasets": [], "files": {},
         "prints": [], "fail_link": set(), "can_edit": True, "print_result": {"status": "ok"},
         "dataset_links": [], "ingestion_requests": {}, "file_ingestions": [],
         "users": {}, "projects": {}, "user_projects": {}, "postprocessing": [],
+        "instruments": {},
     }
     client.samples = FakeSamples(store)
     client.datasets = FakeDatasets(store)
     client.files = FakeFiles(store)
     client.users = FakeUsers(store)
     client.projects = FakeProjects(store)
+    client.instruments = FakeInstruments(store)
     client.print = FakePrint(store)
 
     def _request(method, path, *args, **kwargs):

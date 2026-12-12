@@ -73,7 +73,6 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
 
   const runNamePattern = /([A-Za-z]+)(\d+)\.CHR$/i
   const byDetector: Record<string, string[]> = {}
-  const firstRunByDetector: Record<string, string> = {}
 
   for (const line of lines) {
     const fields = line.split("\t")
@@ -103,7 +102,6 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
     const iso = `${year}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(min)}:${pad2(sec)}`
     if (!byDetector[detector]) {
       byDetector[detector] = []
-      firstRunByDetector[detector] = fields[0].trim().replace(/\.CHR$/i, "")
     }
     byDetector[detector].push(iso)
   }
@@ -126,7 +124,6 @@ export function parseGcLogText(text: string, fileName: string, fileSize: number)
 
     scientificMetadata[detector] = {
       log_file: basename(fileName),
-      first_run: firstRunByDetector[detector],
       injection_count: timestamps.length,
       first_injection_timestamp: firstTs,
       last_injection_timestamp: lastTs,
