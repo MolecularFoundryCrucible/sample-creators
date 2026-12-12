@@ -20,7 +20,7 @@ import {
 } from "./gc_ec"
 import type { Collision, FormFieldDescriptor, ParsedPacket, PreviewableFile } from "./gc_ec"
 import { MASS_FLOW_ROLES_KEY, parseMassFlowText } from "./gc_mass_flow"
-import { gcSetDatasetName, planGcSets } from "./gc_sets"
+import { gcSetDatasetName, parseGcControlPort, planGcSets } from "./gc_sets"
 import type { GcFileInput, GcSet, GcSetPlan } from "./gc_sets"
 import {
   decodeH5Attr,
@@ -60,6 +60,7 @@ export {
   parseMassFlowText,
   MASS_FLOW_ROLES_KEY,
   planGcSets,
+  parseGcControlPort,
   gcSetDatasetName,
   buildFormDescriptor,
   buildDatasetFormDescriptor,
@@ -113,6 +114,7 @@ const parserBundle = {
   parseMassFlowText,
   MASS_FLOW_ROLES_KEY,
   planGcSets,
+  parseGcControlPort,
   gcSetDatasetName,
   buildFormDescriptor,
   buildDatasetFormDescriptor,

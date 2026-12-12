@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from crucible.utils.identifiers import is_mfid
 from flask import Blueprint, jsonify, render_template, request
@@ -52,12 +53,13 @@ INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
 # The GCs a GC set can come from. The user picks one by name; its (production) MFID sets the
 # instrument of the GC dataset and decides whose calibration is linked. Resolve MFIDs with
 # instrument_mfid() while handling a request, as staging maps them to its own instruments.
+# Names and control-file ports (other_id) come from Crucible, see _gc_instrument_details().
 GC_INSTRUMENTS = (
-    {"id": "b30_sri_gc1", "name": "b30 - SRI GC #1 N10754", "mfid": "0tmfg17radzgf000w544pxmwer"},
-    {"id": "b30_sri_gc2", "name": "b30 - SRI GC #2 N11486", "mfid": "0tnvwym1whst3000t7cvje7ew4"},
-    {"id": "b30_sri_gc3", "name": "b30 - SRI GC #3 N9825", "mfid": "06h66106d1r6sc9sbjjx0zr6qc"},
-    {"id": "b30_sri_gc4", "name": "b30 - SRI GC #4 N10752", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
-    {"id": "b30_sri_gc5", "name": "b30 - SRI GC #5 N10753", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
+    {"id": "b30_sri_gc1", "mfid": "0tmfg17radzgf000w544pxmwer"},
+    {"id": "b30_sri_gc2", "mfid": "0tnvwym1whst3000t7cvje7ew4"},
+    {"id": "b30_sri_gc3", "mfid": "06h66106d1r6sc9sbjjx0zr6qc"},
+    {"id": "b30_sri_gc4", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
+    {"id": "b30_sri_gc5", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
 )
 # Which stream the GC analyzes; recorded as gc_stream.
 GC_STREAMS = ("cathode", "anode")
@@ -110,7 +112,7 @@ def page():
     return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
                            parallel_ingestion=api_merges_nested_metadata(),
                            sample_slots=SAMPLE_SLOTS, ec_sample_types=EC_SAMPLE_TYPES,
-                           gc_instruments=GC_INSTRUMENTS, gc_streams=GC_STREAMS,
+                           gc_instruments=_all_gc_instrument_details(), gc_streams=GC_STREAMS,
                            default_gc_stream=DEFAULT_GC_STREAM,
                            default_dataset_sections=DEFAULT_DATASET_SECTIONS)
 
@@ -149,6 +151,24 @@ MATERIAL_SPECS = tuple((role, label, f"{role}_sample_mfid") for role, label in S
 def _clean(data: dict, key: str) -> str:
     value = data.get(key)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _gc_instrument_details(instrument: dict) -> dict:
+    """The instrument with its Crucible name and control-file port (other_id); both are ""
+    if Crucible can't be read, so show the id instead of a missing name."""
+    try:
+        found = cruc_client.instruments.get(instrument_mfid=instrument_mfid(instrument["mfid"]),
+                                            include_owner=False) or {}
+    except Exception as e:
+        logger.warning(f"Failed looking up GC instrument {instrument['id']}: {e}")
+        found = {}
+    return {**instrument, "name": str(found.get("instrument_name") or "").strip(),
+            "port": str(found.get("other_id") or "").strip()}
+
+
+def _all_gc_instrument_details() -> list[dict]:
+    with ThreadPoolExecutor(max_workers=len(GC_INSTRUMENTS)) as pool:
+        return list(pool.map(_gc_instrument_details, GC_INSTRUMENTS))
 
 
 def _gc_instrument(data: dict, required: bool) -> tuple[dict | None, str | None]:
@@ -589,7 +609,9 @@ def confirm_upload():
             gc_meta[GC_INSTRUMENT_KEY] = instrument_mfid(gc_instrument["mfid"])
         except Exception as e:
             return jsonify({"error": f"Could not resolve the GC instrument: {e}"}), 502
-        gc_meta[GC_INSTRUMENT_NAME_KEY] = gc_instrument["name"]
+        gc_instrument = _gc_instrument_details(gc_instrument)
+        if gc_instrument["name"]:
+            gc_meta[GC_INSTRUMENT_NAME_KEY] = gc_instrument["name"]
         if calibration:
             gc_meta[CALIBRATION_METADATA_KEY] = calibration["unique_id"]
         gc = {**gc, "scientific_metadata": gc_meta}
@@ -648,7 +670,7 @@ def confirm_upload():
             calibration_warning = f"Could not link the GC dataset to calibration {calibration['unique_id']}: {e}"
             logger.warning(calibration_warning)
     elif gc_timestamp:
-        calibration_warning = f"No calibration of {gc_instrument['name']} was found from before this run."
+        calibration_warning = f"No calibration of {gc_instrument['name'] or gc_instrument['id']} was found from before this run."
 
     return jsonify({
         "ok": True,
@@ -973,6 +995,25 @@ def _default_dataset_parameters(metadata: dict) -> dict:
     return params
 
 
+def _default_dataset_values(metadata: dict) -> dict:
+    """Every field value of a default-parameters dataset, samples included, shaped like the form's
+    {section: {field: value}}, for loading the dataset back into the Default Dataset tab."""
+    metadata = _current_default_layout(metadata)
+    values = {}
+    for section in DEFAULT_DATASET_SECTIONS:
+        given = metadata.get(section["key"]) if section["key"] else metadata
+        if not isinstance(given, dict):
+            continue
+        found = {f["key"]: given[f["key"]].strip() for f in section["fields"]
+                 if isinstance(given.get(f["key"]), str) and given[f["key"]].strip()}
+        if section["key"]:
+            if found:
+                values[section["key"]] = found
+        else:
+            values.update(found)
+    return values
+
+
 def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, list[str], str | None]:
     """Validated metadata from the form's {section: {field: value}}, and the samples it names."""
     if not isinstance(raw, dict):
@@ -1010,6 +1051,32 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
         else:
             metadata.update(values)
     return metadata, list(dict.fromkeys(samples)), None
+
+
+@b30_gc_ec_bp.route("/api/check-gc-instrument", methods=["POST"])
+def check_gc_instrument():
+    """Compare the channel 1 port of a GC control file with the other ID of the selected GC.
+
+    Advisory only: any lookup problem answers "unknown" rather than an error."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    selected, problem = _gc_instrument(data, required=True)
+    port = _clean(data, "port")
+    if problem or not port:
+        return jsonify({"error": problem or "port is required"}), 400
+    selected = _gc_instrument_details(selected)
+    expected = selected["port"]
+    if not expected:
+        return jsonify({"status": "unknown", "port": port})
+    if expected == port:
+        return jsonify({"status": "match", "port": port})
+    return jsonify({
+        "status": "mismatch", "port": port, "expected_port": expected,
+        "instrument_name": selected["name"] or selected["id"],
+        "suggested": [d["name"] or d["id"] for d in _all_gc_instrument_details() if d["port"] == port],
+    })
 
 
 @b30_gc_ec_bp.route("/api/default-datasets", methods=["POST"])
@@ -1051,6 +1118,22 @@ def create_default_dataset():
     return jsonify({"dataset_mfid": dsid, "dataset_name": name, "hub_url": hub_dataset_url(dsid)}), 201
 
 
+def _own_default_dataset(dsid: str, user: dict):
+    """The default-parameters dataset of the selected project, or (None, error response)."""
+    if not is_mfid(dsid):
+        return None, (jsonify({"error": "A valid dataset MFID is required"}), 400)
+    try:
+        ds = cruc_client.datasets.get(dsid, include_metadata=True)
+    except Exception:
+        return None, (jsonify({"error": f"Dataset '{dsid}' was not found"}), 404)
+    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+    if ds_proj != user["selected_project"]:
+        return None, (jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403)
+    if ds.get("measurement") != DEFAULT_DATASET_MEASUREMENT:
+        return None, (jsonify({"error": f"Dataset '{dsid}' is not a GC-EC default-parameters dataset"}), 400)
+    return ds, None
+
+
 @b30_gc_ec_bp.route("/api/default-dataset", methods=["POST"])
 def lookup_default_dataset():
     """A default-parameters dataset of the selected project, and the sample slots it fills."""
@@ -1058,24 +1141,58 @@ def lookup_default_dataset():
     if err:
         return err
     dsid = _clean(request.get_json(silent=True) or {}, "dataset_mfid")
-    if not is_mfid(dsid):
-        return jsonify({"error": "A valid dataset MFID is required"}), 400
-    try:
-        ds = cruc_client.datasets.get(dsid, include_metadata=True)
-    except Exception:
-        return jsonify({"error": f"Dataset '{dsid}' was not found"}), 404
-    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
-    if ds_proj != user["selected_project"]:
-        return jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403
-    if ds.get("measurement") != DEFAULT_DATASET_MEASUREMENT:
-        return jsonify({"error": f"Dataset '{dsid}' is not a GC-EC default-parameters dataset"}), 400
+    ds, err = _own_default_dataset(dsid, user)
+    if err:
+        return err
     metadata = ds.get("scientific_metadata") or {}
     return jsonify({
         "dataset_mfid": dsid,
         "dataset_name": ds.get("dataset_name", ""),
         "slots": _default_dataset_slots(metadata),
         "parameters": _default_dataset_parameters(metadata),
+        "values": _default_dataset_values(metadata),
     }), 200
+
+
+@b30_gc_ec_bp.route("/api/default-datasets/<dsid>", methods=["PUT"])
+def update_default_dataset(dsid):
+    """Overwrite a default-parameters dataset of the selected project with the form's values."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    ds, err = _own_default_dataset(dsid, user)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    name = _clean(data, "dataset_name")
+    if not name:
+        return jsonify({"error": "dataset_name is required"}), 400
+    metadata, samples, problem = _default_dataset_metadata(data.get("scientific_metadata") or {}, user["selected_project"])
+    if problem:
+        return jsonify({"error": problem}), 400
+    previous = set(_default_dataset_slots(ds.get("scientific_metadata") or {}).values())
+    try:
+        if name != ds.get("dataset_name"):
+            cruc_client.datasets.update(dsid, dataset_name=name)
+        # Replaces the whole metadata, so a field cleared in the form is removed, not kept.
+        cruc_client.datasets.update_scientific_metadata(dsid, metadata, overwrite=True)
+    except Exception as e:
+        return jsonify({"error": f"Failed updating the default-parameters dataset: {e}"}), 500
+    failed = []
+    for sample_id in samples:
+        if sample_id in previous:
+            continue
+        try:
+            cruc_client.datasets.link_sample(dataset_mfid=dsid, sample_mfid=sample_id)
+        except Exception as e:
+            failed.append(f"{sample_id}: {e}")
+    if failed:
+        return jsonify({"error": f"Dataset {dsid} was updated, but linking these samples failed: {'; '.join(failed)}",
+                        "dataset_mfid": dsid}), 500
+    # Unlinking needs admin rights, so samples no longer named stay linked.
+    still_linked = sorted(previous - set(samples))
+    return jsonify({"dataset_mfid": dsid, "dataset_name": name, "hub_url": hub_dataset_url(dsid),
+                    "still_linked_samples": still_linked}), 200
 
 
 @b30_gc_ec_bp.route("/api/ingestion-status", methods=["GET"])

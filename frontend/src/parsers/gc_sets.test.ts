@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   gcSetDatasetName,
+  parseGcControlPort,
   pathBasename,
   planGcSets,
   readControlFileLogNames,
@@ -237,5 +238,17 @@ describe("planGcSets", () => {
     for (const set of plan.sets) {
       expect(set.warnings).toContain("another set in this selection is also named run; rename one in the preview")
     }
+  })
+})
+
+describe("parseGcControlPort", () => {
+  it("reads the channel 1 port, tolerating spacing, case and line endings", () => {
+    expect(parseGcControlPort("<CHANNEL 2 PORT>=1111\r\n<CHANNEL 1 PORT>=5457\r\n")).toBe("5457")
+    expect(parseGcControlPort("  <channel  1  port> = 5865 \n")).toBe("5865")
+  })
+
+  it("is empty when the control file has no channel 1 port", () => {
+    expect(parseGcControlPort("<CHANNEL 2 PORT>=1111\n<CHANNEL 1 POSTRUN LOG FILENAME>=a.log")).toBe("")
+    expect(parseGcControlPort("")).toBe("")
   })
 })

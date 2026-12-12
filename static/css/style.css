@@ -694,6 +694,15 @@ input[readonly] {
     background: #f7fafc;
 }
 
+/* Long file names and MFIDs have no break points; wrap them instead of widening the page. */
+.preview-table td,
+.preview-table th,
+.preview-table code,
+.meta-key,
+.meta-val {
+    overflow-wrap: anywhere;
+}
+
 .params-cell {
     font-size: 11px;
     line-height: 1.6;

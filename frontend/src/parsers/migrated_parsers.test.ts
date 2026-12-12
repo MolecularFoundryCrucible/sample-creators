@@ -173,11 +173,10 @@ describe("parseGcLogText", () => {
     expect(fid.injection_count).toBe(2)
     expect(fid.first_injection_timestamp).toBe("2024-04-15T10:20:30")
     expect(fid.last_injection_timestamp).toBe("2024-04-15T10:30:00")
-    // Stored elsewhere now (default dataset), so not offered here.
+    // The empty fields are stored elsewhere now (default dataset), and first_run is on gc_set.
     expect(Object.keys(fid)).toEqual([
-      "log_file", "first_run", "injection_count", "first_injection_timestamp", "last_injection_timestamp",
+      "log_file", "injection_count", "first_injection_timestamp", "last_injection_timestamp",
     ])
-    expect(typeof fid.first_run).toBe("string")
 
     const tcd = meta.TCD as Record<string, unknown>
     expect(tcd.log_file).toBe("run_log_01.log")
