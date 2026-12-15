@@ -38,7 +38,10 @@ LOGBOOK_COLS = [
 # Cache settings
 RATE_INDEX_TTL_SECONDS = 300  # 5 minutes
 
-# In-memory cache: tool key -> {"index": {...}, "built_at": datetime}
+# Rates are looked up in the user's selected project first, then in this shared project.
+RATE_FALLBACK_PROJECT = "Chu_Hall_instruments"
+
+# In-memory cache: (tool key, project) -> {"index": {...}, "built_at": datetime}
 _RATE_INDEXES = {}
 _RATE_INDEX_LOCK = Lock()
 
@@ -111,16 +114,16 @@ def _build_rate_key(target_material, gas1, gas1_pc, power_W, pressure_mTorr, pow
         _norm_power_source(power_source),  
     )
 
-def _index_is_stale(tool_key):
-    entry = _RATE_INDEXES.get(tool_key)
+def _index_is_stale(cache_key):
+    entry = _RATE_INDEXES.get(cache_key)
     if not entry:
         return True
     age = (datetime.now(timezone.utc) - entry["built_at"]).total_seconds()
     return age > RATE_INDEX_TTL_SECONDS
 
-def _build_rate_index_from_reference_sample(ref_sample):
+def _build_rate_index_from_reference_sample(ref_sample, project_id):
     """
-    Builds:
+    Builds, from the calibration datasets of one project:
       key -> {
         "19_rate_A_s": float,
         "timestamp": str,
@@ -133,6 +136,7 @@ def _build_rate_index_from_reference_sample(ref_sample):
 
     datasets = cruc_client.datasets.list(
         sample_mfid=ref_sample,
+        project_id=project_id,
         include_metadata=True,
         limit=None,
     ) or []
@@ -184,38 +188,44 @@ def _build_rate_index_from_reference_sample(ref_sample):
 
     return index
 
-def get_rate_index(force=False):
+def get_rate_index(project_id, force=False):
     """
-    TTL-cached index getter, one index per tool.
+    TTL-cached index getter, one index per tool and project.
     Rebuilds at most once per TTL window unless force=True.
     """
     tool_key = _tool_key()
+    cache_key = (tool_key, project_id)
     ref_sample = _calibration_sample()
     if not ref_sample:
         return {}
 
-    if not force and not _index_is_stale(tool_key):
-        return _RATE_INDEXES[tool_key]["index"]
+    if not force and not _index_is_stale(cache_key):
+        return _RATE_INDEXES[cache_key]["index"]
 
     with _RATE_INDEX_LOCK:
         # Re-check after acquiring lock (avoid duplicate rebuilds)
-        if not force and not _index_is_stale(tool_key):
-            return _RATE_INDEXES[tool_key]["index"]
+        if not force and not _index_is_stale(cache_key):
+            return _RATE_INDEXES[cache_key]["index"]
 
         try:
-            new_index = _build_rate_index_from_reference_sample(ref_sample)
-            _RATE_INDEXES[tool_key] = {"index": new_index, "built_at": datetime.now(timezone.utc)}
+            new_index = _build_rate_index_from_reference_sample(ref_sample, project_id)
+            _RATE_INDEXES[cache_key] = {"index": new_index, "built_at": datetime.now(timezone.utc)}
             current_app.logger.info(
-                f"[b30] Rate index rebuilt for {tool_key}: {len(new_index)} keys "
+                f"[b30] Rate index rebuilt for {tool_key} in {project_id}: {len(new_index)} keys "
                 f"(ttl={RATE_INDEX_TTL_SECONDS}s, ref_sample={ref_sample})"
             )
         except Exception as e:
-            current_app.logger.error(f"[b30] Failed to rebuild rate index for {tool_key}: {e}")
+            current_app.logger.error(f"[b30] Failed to rebuild rate index for {tool_key} in {project_id}: {e}")
             # Keep old cache if present
-            if tool_key not in _RATE_INDEXES:
-                _RATE_INDEXES[tool_key] = {"index": {}, "built_at": datetime.now(timezone.utc)}
+            if cache_key not in _RATE_INDEXES:
+                _RATE_INDEXES[cache_key] = {"index": {}, "built_at": datetime.now(timezone.utc)}
 
-    return _RATE_INDEXES[tool_key]["index"]
+    return _RATE_INDEXES[cache_key]["index"]
+
+
+def _rate_projects(selected_project):
+    """Projects searched for a rate, in priority order: the user's project, then the shared one."""
+    return [p for p in dict.fromkeys((selected_project, RATE_FALLBACK_PROJECT)) if p]
 
 def _canonical_reactive_gas(sci: dict) -> str:
     gas1 = clean(sci.get("03_gas1") or sci.get("gas1"))
@@ -319,9 +329,9 @@ def _dataset_to_row(details):
         "_timestamp": details.get("timestamp") or "",
     }
 
-def _get_filtered_dataset_summaries(project_id, instrument_mfid, calibration_sample, view):
+def _get_filtered_dataset_summaries(instrument_mfid, calibration_sample, view):
+    # No project filter: the logbook lists every entry recorded on the instrument.
     all_ds = cruc_client.datasets.list(
-        project_id=project_id,
         instrument_mfid=instrument_mfid,
         include_links=bool(calibration_sample),
         limit=2000,
@@ -348,14 +358,14 @@ def _get_filtered_dataset_summaries(project_id, instrument_mfid, calibration_sam
 
     return sorted(filtered, key=lambda d: parse_ts(d.get("timestamp")), reverse=True)
 
-def _rows_for_view(project_id, view):
+def _rows_for_view(view):
     """Logbook rows for this page's tool only."""
     tool_instrument = instrument_mfid(_tool()["instrument_mfid"])
     calibration_sample = _calibration_sample()
     return incremental_refresh_rows(
-        cache_key=(project_id, tool_instrument, calibration_sample, view),
+        cache_key=(tool_instrument, calibration_sample, view),
         fetch_summaries=lambda: _get_filtered_dataset_summaries(
-            project_id, tool_instrument, calibration_sample, view
+            tool_instrument, calibration_sample, view
         ),
         build_row=_dataset_to_row,
     )
@@ -370,6 +380,11 @@ def page():
 
 @b30_sputter_bp.route("/api/lookup-rate", methods=["POST"])
 def lookup_rate():
+    user = session.get("user")
+    if not user:
+        return jsonify({"error": "Not logged in"}), 401
+    projects = _rate_projects(user.get("selected_project"))
+
     data = request.get_json(silent=True) or {}
 
     if not _calibration_sample():
@@ -392,26 +407,31 @@ def lookup_rate():
     except Exception:
         return jsonify({"found": False, "error": "Invalid lookup values"}), 400
 
-    idx = get_rate_index(force=False)
-    entry = idx.get(query_key)
+    # The selected project wins over the shared one, even when the shared one is newer.
+    for project_id in projects:
+        entry = get_rate_index(project_id).get(query_key)
+        if entry:
+            return jsonify({
+                "found": True,
+                "19_rate_A_s": entry["19_rate_A_s"],
+                "timestamp": entry["timestamp"],
+                "dataset_id": entry["dataset_id"],
+                "project_id": project_id,
+            }), 200
 
-    if not entry:
-        return jsonify({"found": False}), 200
-
-    return jsonify({
-        "found": True,
-        "19_rate_A_s": entry["19_rate_A_s"],
-        "timestamp": entry["timestamp"],
-        "dataset_id": entry["dataset_id"],
-    }), 200
+    return jsonify({"found": False}), 200
 
 @b30_sputter_bp.route("/api/reload-rate-index", methods=["POST"])
 def reload_rate_index():
-    idx = get_rate_index(force=True)
-    built_at = (_RATE_INDEXES.get(_tool_key()) or {}).get("built_at")
+    user = session.get("user")
+    if not user:
+        return jsonify({"error": "Not logged in"}), 401
+    projects = _rate_projects(user.get("selected_project"))
+    count = sum(len(get_rate_index(project_id, force=True) or {}) for project_id in projects)
+    built_at = (_RATE_INDEXES.get((_tool_key(), projects[0])) or {}).get("built_at")
     return jsonify({
         "ok": True,
-        "count": len(idx or {}),
+        "count": count,
         "ref_sample": _calibration_sample(),
         "ttl_seconds": RATE_INDEX_TTL_SECONDS,
         "rebuilt_at": built_at.isoformat() if built_at else None,
@@ -523,7 +543,7 @@ def recent_datasets():
     limit = max(1, min(limit, 5000))
 
     try:
-        rows_all = _rows_for_view(project_id, view)
+        rows_all = _rows_for_view(view)
 
         rows = []
         for row in rows_all:
@@ -532,8 +552,6 @@ def recent_datasets():
             out = dict(row)
             out.pop("_target_1", None)
             out.pop("_target_2", None)
-            if not _tool().get("logbook_load"):
-                out.pop("_form", None)
             rows.append(out)
             if len(rows) >= limit:
                 break
@@ -556,7 +574,7 @@ def recent_target_options():
     view = (request.args.get("view") or "Deposition only").strip()
 
     try:
-        rows_all = _rows_for_view(project_id, view)
+        rows_all = _rows_for_view(view)
         mats = set()
         for row in rows_all:
             t1 = (row.get("_target_1") or "").strip()
@@ -587,7 +605,7 @@ def export_recent_datasets_csv():
     limit = max(1, min(limit, 5000))
 
     try:
-        rows_all = _rows_for_view(project_id, view)
+        rows_all = _rows_for_view(view)
 
         selected = []
         for row in rows_all:

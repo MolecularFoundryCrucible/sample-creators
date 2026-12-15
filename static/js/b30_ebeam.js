@@ -73,6 +73,15 @@ function buildUploadPreview(sampleNames, payload) {
 
 // ========== Logbook ==========
 
+// Starts a new, unsaved entry from a logbook row's saved settings. Samples are left as they are.
+function loadRunIntoForm(row) {
+    const skipped = fillFormFields('#dataset-grid [data-key]', row._form || {});
+    switchTab('tab-entry');
+    showAlert(skipped.length ? 'error' : 'success', skipped.length
+        ? `Loaded the ${row.Date} run, but these could not be filled in: ${skipped.join(', ')}`
+        : `Loaded settings from the ${row.Date} run`);
+}
+
 function logbookParams() {
     return {
         target: document.getElementById('recent-target')?.value || 'All',
@@ -87,7 +96,7 @@ async function fetchRecentDatasets() {
     try {
         const qs = new URLSearchParams(params).toString();
         const res = await depApi(`/api/recent-datasets?${qs}`);
-        renderLogbookRows(EBEAM_LOGBOOK_COLS, res.rows || []);
+        renderLogbookRows(EBEAM_LOGBOOK_COLS, res.rows || [], loadRunIntoForm);
         if (params.target === 'All') {
             updateTargetOptionsFromRows(res.rows || [], true);
         }

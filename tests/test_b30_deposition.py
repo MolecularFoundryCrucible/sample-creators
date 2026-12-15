@@ -82,6 +82,10 @@ class B30EbeamEndToEndTests(unittest.TestCase):
         self.assertEqual([r["Thickness (nm)"] for r in recent_body["rows"]], ["", "50"])
         for r in recent_body["rows"]:
             self.assertNotIn("_target_1", r)
+        au_form = recent_body["rows"][1]["_form"]
+        self.assertEqual(au_form["01_target_material"], "Au")
+        self.assertEqual(au_form["07_layer_thickness_nm"], "50")
+        self.assertNotIn("06_comment", au_form)
 
         au_only = self.client.get("/b30-ebeam/api/recent-datasets?target=Au")
         self.assertEqual(au_only.status_code, 200)
@@ -201,6 +205,42 @@ class B30SputterEndToEndTests(unittest.TestCase):
         dep_warnings = [w for w in caught if issubclass(w.category, DeprecationWarning)]
         self.assertEqual(dep_warnings, [])
 
+    def test_rate_lookup_prefers_selected_project_over_shared_project(self):
+        ref_sample = SPUTTER_TOOLS["aja"]["calibration_sample_id"]
+        self.store["samples"][ref_sample] = {
+            "unique_id": ref_sample, "sample_name": "AJA_CALIBRATION",
+            "sample_type": "reference", "project_id": "proj-sputter",
+        }
+        sci = {
+            "09_target_material": "Pt", "03_gas1": "Ar", "04_gas1_pc": "100",
+            "11_power_W": "100", "07_pressure_mTorr": "3.0", "10_power_source": "DC",
+        }
+
+        def calibrate(project, timestamp, rate, **override):
+            dsid = cruc_client.datasets.create(
+                Dataset(dataset_name=f"Calib {project}", project_id=project,
+                        instrument_mfid=SPUTTER_TOOLS["aja"]["instrument_mfid"], timestamp=timestamp),
+                scientific_metadata={**sci, **override, "19_rate_A_s": rate},
+            )["dataset_mfid"]
+            cruc_client.datasets.link_sample(dsid, ref_sample)
+
+        def lookup(payload):
+            return self.client.post("/b30-aja-sputter/api/lookup-rate", json=payload).get_json()
+
+        calibrate("proj-sputter", "2026-10-01T10:00:00-07:00", 1.25)
+        calibrate(b30_sputter.RATE_FALLBACK_PROJECT, "2026-10-09T10:00:00-07:00", 9.0)
+        calibrate(b30_sputter.RATE_FALLBACK_PROJECT, "2026-10-09T10:00:00-07:00", 2.5,
+                  **{"09_target_material": "Au"})
+        # A calibration in an unrelated project is never used.
+        calibrate("proj-other", "2026-10-10T10:00:00-07:00", 7.0, **{"09_target_material": "Cu"})
+
+        own = lookup(sci)
+        self.assertEqual((own["19_rate_A_s"], own["project_id"]), (1.25, "proj-sputter"))
+        shared = lookup({**sci, "09_target_material": "Au"})
+        self.assertEqual((shared["19_rate_A_s"], shared["project_id"]),
+                         (2.5, b30_sputter.RATE_FALLBACK_PROJECT))
+        self.assertFalse(lookup({**sci, "09_target_material": "Cu"})["found"])
+
     def test_rate_index_falls_back_cleanly_for_shallow_dataset_stubs(self):
         ref_sample = "0tgfny1b35rwd000x35nr7a9d8"
         ds_id = "0tkn2knjast3h0008nyq9zps2c"
@@ -224,7 +264,7 @@ class B30SputterEndToEndTests(unittest.TestCase):
                            return_value={"unique_id": ds_id, "scientific_metadata": sci}) as get_md, \
                      patch("routes.b30_sputter.cruc_client.datasets.get",
                            return_value={"unique_id": ds_id, "timestamp": "2026-10-05T12:00:00-07:00"}) as get_ds:
-                    idx = b30_sputter._build_rate_index_from_reference_sample(ref_sample)
+                    idx = b30_sputter._build_rate_index_from_reference_sample(ref_sample, "proj-sputter")
 
                 self.assertEqual(len(idx), 1)
                 entry = next(iter(idx.values()))
@@ -302,10 +342,6 @@ class B30SputterEndToEndTests(unittest.TestCase):
         row = aja.get_json()["rows"][0]
         self.assertEqual(row["Purpose"], "Target cleaning")
         self.assertEqual(row["_form"]["09_target_material"], "Cr")
-
-        with patch.dict(SPUTTER_TOOLS["aja"], {"logbook_load": False}):
-            off = self.client.get("/b30-aja-sputter/api/recent-datasets")
-        self.assertNotIn("_form", off.get_json()["rows"][0])
 
         csv_res = self.client.get("/b30-aja-sputter/api/recent-datasets/b30_sputter_recent_datasets.csv")
         self.assertEqual(csv_res.status_code, 200, csv_res.get_data(as_text=True))

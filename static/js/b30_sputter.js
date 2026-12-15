@@ -175,10 +175,11 @@ function initDepositionRateAutofill() {
         };
     };
 
-    const lookupOne = async (payload) => {
+    const lookupOne = async (payload, label) => {
         const res = await depApi('/api/lookup-rate', 'POST', payload);
         if (res && res.found) {
             const n = Number(res["19_rate_A_s"]);
+            showAlert('info', `${label} deposition rate looked up from project "${res.project_id}".`);
             return { rate: Number.isFinite(n) ? n : null, res };
         }
         return { rate: null, res: null };
@@ -198,7 +199,7 @@ function initDepositionRateAutofill() {
 
         try {
             // 1) Always look up primary first and update UI immediately
-            const r1Obj = await lookupOne(primaryPayload);
+            const r1Obj = await lookupOne(primaryPayload, 'Primary');
             setRates(r1Obj.rate, null, false); // total = primary (or blank if not found)
 
             const ts1 = parseCalibrationTimestamp(r1Obj.res?.timestamp);
@@ -209,7 +210,7 @@ function initDepositionRateAutofill() {
 
             // 2) If co-dep is enabled and secondary fields are complete, add secondary
             if (useSecond && secondaryPayload) {
-                const r2Obj = await lookupOne(secondaryPayload);
+                const r2Obj = await lookupOne(secondaryPayload, 'Secondary');
 
                 // total now becomes primary + secondary (secondary contributes only if found)
                 setRates(r1Obj.rate, r2Obj.rate, true);
@@ -672,7 +673,7 @@ async function fetchRecentDatasets() {
   try {
     const qs = new URLSearchParams(params).toString();
     const res = await depApi(`/api/recent-datasets?${qs}`);
-    renderLogbookRows(SPUTTER_LOGBOOK_COLS, res.rows || [], LOGBOOK_LOAD_ENABLED ? loadRunIntoForm : null);
+    renderLogbookRows(SPUTTER_LOGBOOK_COLS, res.rows || [], loadRunIntoForm);
     if (params.target === 'All') {
       updateTargetOptionsFromRows(res.rows || [], true);
     }
@@ -702,41 +703,15 @@ function loadRunIntoForm(row) {
     resetDatasetForm(false, { silent: true });
     loadedRunTime = saved['21_deposition_time_s'] || '';
 
-    const fields = {};
-    document.querySelectorAll('#dataset-grid [data-key]').forEach(el => fields[el.dataset.key] = el);
-    const notify = el => {
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-
-    // Toggles first: switching one off clears the fields it controls.
-    const toggles = ['01_co_deposition_enabled', '02_second_gas_enabled'];
-    toggles.forEach(key => {
-        if (!fields[key]) return;
-        fields[key].checked = saved[key] === 'true';
-        notify(fields[key]);
-    });
-
-    // Fields the run did not record are blanked rather than left at the form's defaults.
+    // Rates, DC voltages, time and comment are not copied; the rate lookup refills the rates.
     const copied = [
+        '01_co_deposition_enabled', '02_second_gas_enabled',
         '03_gas1', '04_gas1_pc', '05_gas2', '06_gas2_pc', '07_pressure_mTorr',
         '08_substrates_temperature_C', '09_target_material', '10_power_source', '11_power_W',
         '13_target_material_2', '14_power_source_2', '15_power_W_2',
         '20_layer_thickness_nm', '23_deposition_purpose',
     ];
-    const skipped = [];
-    copied.forEach(key => {
-        const el = fields[key];
-        if (!el) return;
-        const value = saved[key] || '';
-        el.value = value;
-        if (el.value === '' && value !== '') {
-            const label = el.closest('.form-group')?.querySelector('label')?.textContent || key;
-            skipped.push(`${label} (${value})`);
-        }
-    });
-    // Notify only once everything is set, so the rate lookup sees the whole run.
-    copied.forEach(key => { if (fields[key]) notify(fields[key]); });
+    const skipped = fillFormFields(copied.map(key => `#dataset-grid [data-key="${key}"]`).join(', '), saved);
 
     switchTab('tab-entry');
     showAlert(skipped.length ? 'error' : 'success', skipped.length

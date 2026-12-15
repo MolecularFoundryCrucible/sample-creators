@@ -12,8 +12,24 @@ from routes.shared import format_user
 
 b30_sem_bp = Blueprint("b30_sem", __name__)
 
-LOGBOOK_COLS = ["Date", "User", "Vacuum", "Spot", "HV (V)", "Current (A)",
+LOGBOOK_COLS = ["Date", "User", "Vacuum", "Spot", "HV (V)", "Current (µA)",
                 "Pressure (Torr)", "EDX", "Energy (keV)", "Comment"]
+
+
+def _sci_2sig(x):
+    """Two significant digits in scientific notation (1.0e-05); non-numbers pass through."""
+    try:
+        return f"{float(x):.1e}"
+    except (TypeError, ValueError):
+        return clean(x)
+
+
+def _microamps(amps):
+    """The emission current, stored in A, shown in µA; non-numbers pass through."""
+    try:
+        return f"{float(amps) * 1e6:g}"
+    except (TypeError, ValueError):
+        return clean(amps)
 
 
 def _dataset_to_row(details):
@@ -25,8 +41,8 @@ def _dataset_to_row(details):
         "Vacuum": clean(sci.get("vacuum_level")),
         "Spot": clean(sci.get("spot_size")),
         "HV (V)": clean(sci.get("high_voltage_V")),
-        "Current (A)": clean(sci.get("emission_current_A")),
-        "Pressure (Torr)": clean(sci.get("chamber_pressure_Torr")),
+        "Current (µA)": _microamps(sci.get("emission_current_A")),
+        "Pressure (Torr)": _sci_2sig(sci.get("chamber_pressure_Torr")),
         "EDX": "Yes" if sci.get("edx_used") in (True, "true", "True", 1) else "",
         "Energy (keV)": clean(sci.get("primary_energy_keV")),
         "Comment": clean(sci.get("comment")),
