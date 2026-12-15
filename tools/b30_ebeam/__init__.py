@@ -27,11 +27,11 @@ from routes.deposition_common import (
     register_sample_routes,
     row_matches_target,
 )
+from routes.instrument_page import loadable_form
 from routes.shared import cruc_client, instrument_mfid
 
 b30_ebeam_bp = Blueprint("b30_ebeam", __name__)
 
-INSTRUMENT_MFID = instrument_mfid(B30_EBEAM_CONFIG["instrument_mfid"])
 PRINTER_NAME = B30_EBEAM_CONFIG.get("printer_name", "crucible-printer/b30-113")
 
 LOGBOOK_COLS = [
@@ -60,25 +60,32 @@ def _dataset_to_row(details):
         "Dep. press. (mTorr)": clean(sci.get("05_deposition_pressure_mTorr")),
         "Thickness (nm)": clean(pick(sci, "07_layer_thickness_nm", "layer_thickness_nm", default="")),
         "Comment": clean(sci.get("06_comment")),
+        "_form": loadable_form(B30_EBEAM_CONFIG["dataset_fields"], details, comment_key="06_comment"),
         "_target_1": clean(sci.get("01_target_material")),
         "_dataset_id": details.get("unique_id") or details.get("dsid") or "",
         "_timestamp": details.get("timestamp") or "",
     }
 
 
-def _fetch_summaries(project_id):
+def _instrument():
+    # Resolved per request, never at import: a slug override needs the API.
+    return instrument_mfid(B30_EBEAM_CONFIG["instrument_mfid"])
+
+
+def _fetch_summaries(instrument):
+    # No project filter: the logbook lists every entry recorded on the instrument.
     datasets = cruc_client.datasets.list(
-        project_id=project_id,
-        instrument_mfid=INSTRUMENT_MFID,
+        instrument_mfid=instrument,
         limit=2000,
     )
     return sorted(datasets, key=lambda d: parse_ts(d.get("timestamp")), reverse=True)
 
 
-def _all_rows(project_id):
+def _all_rows():
+    instrument = _instrument()
     return incremental_refresh_rows(
-        cache_key=(project_id, INSTRUMENT_MFID),
-        fetch_summaries=lambda: _fetch_summaries(project_id),
+        cache_key=(instrument,),
+        fetch_summaries=lambda: _fetch_summaries(instrument),
         build_row=_dataset_to_row,
     )
 
@@ -96,9 +103,9 @@ def _require_project():
     return project_id, None
 
 
-def _selected_rows(project_id, target, limit):
+def _selected_rows(target, limit):
     rows = []
-    for row in _all_rows(project_id):
+    for row in _all_rows():
         if not row_matches_target(row, target):
             continue
         rows.append(row)
@@ -150,7 +157,7 @@ def upload_dataset():
             data_type=B30_EBEAM_CONFIG["dataset_type"],
             owner=user["orcid"],
             project_id=user["selected_project"],
-            instrument_mfid=INSTRUMENT_MFID,
+            instrument_mfid=_instrument(),
             measurement=B30_EBEAM_CONFIG["measurement"],
             timestamp=get_tz_isoformat(),
         )
@@ -171,7 +178,7 @@ def upload_dataset():
 
 @b30_ebeam_bp.route("/api/recent-datasets", methods=["GET"])
 def recent_datasets():
-    project_id, err = _require_project()
+    _, err = _require_project()
     if err:
         return err
 
@@ -179,7 +186,7 @@ def recent_datasets():
 
     try:
         rows = []
-        for row in _selected_rows(project_id, target, _limit_arg()):
+        for row in _selected_rows(target, _limit_arg()):
             out = dict(row)
             out.pop("_target_1", None)
             rows.append(out)
@@ -191,12 +198,12 @@ def recent_datasets():
 
 @b30_ebeam_bp.route("/api/recent-target-options", methods=["GET"])
 def recent_target_options():
-    project_id, err = _require_project()
+    _, err = _require_project()
     if err:
         return err
 
     try:
-        mats = {t for row in _all_rows(project_id) if (t := (row.get("_target_1") or "").strip())}
+        mats = {t for row in _all_rows() if (t := (row.get("_target_1") or "").strip())}
         return jsonify({"options": ["All"] + sorted(mats, key=str.lower)}), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -204,14 +211,14 @@ def recent_target_options():
 
 @b30_ebeam_bp.route("/api/recent-datasets/b30_ebeam_recent_datasets.csv", methods=["GET"])
 def export_recent_datasets_csv():
-    project_id, err = _require_project()
+    _, err = _require_project()
     if err:
         return err
 
     target = (request.args.get("target") or "All").strip()
 
     try:
-        rows = _selected_rows(project_id, target, _limit_arg())
+        rows = _selected_rows(target, _limit_arg())
         return csv_response(LOGBOOK_COLS, rows, "ebeam_recent_datasets")
     except Exception as e:
         return jsonify({"error": str(e)}), 500

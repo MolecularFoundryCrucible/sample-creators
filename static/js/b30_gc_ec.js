@@ -174,6 +174,78 @@ async function ddLookupSample(fieldId) {
 
 // The default-parameters dataset created last, for the Print Created Barcode button.
 let ddCreated = null;
+// The existing dataset loaded into the form (Overwrite saves back to it); { mfid, name } or null.
+let ddLoaded = null;
+
+function ddField(section, key) {
+    return document.querySelector(`#default-dataset-form .dd-field[data-section="${section}"][data-key="${key}"]`);
+}
+
+function ddResetForm() {
+    document.getElementById('default-dataset-form').reset();
+    ddUpdateVisibility();
+    document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
+}
+
+function ddShowLoaded(loaded) {
+    ddLoaded = loaded;
+    document.getElementById('dd-loaded').textContent = loaded ? `Editing ${loaded.name} (${loaded.mfid})` : '';
+    document.getElementById('dd-clear').style.display = loaded ? '' : 'none';
+    const overwrite = document.getElementById('dd-overwrite');
+    overwrite.style.display = loaded ? '' : 'none';
+    overwrite.textContent = loaded ? `Overwrite ${loaded.name}` : 'Overwrite Loaded Dataset';
+    document.getElementById('dd-create').textContent = loaded ? 'Save as New Dataset' : 'Create Default Parameters Dataset';
+}
+
+// Scan an existing default-parameters dataset into the form to edit it.
+async function ddLoadDataset() {
+    const input = document.getElementById('dd-load-mfid');
+    const mfid = input.value.trim();
+    if (!mfid) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
+    }
+    const status = document.getElementById('dd-loaded');
+    status.textContent = 'Loading…';
+    try {
+        const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
+        ddResetForm();
+        document.getElementById('dd-dataset-name').value = res.dataset_name;
+        for (const [section, fields] of Object.entries(res.values || {})) {
+            for (const [key, value] of Object.entries(fields)) {
+                const control = ddField(section, key);
+                if (control) control.value = value;
+            }
+        }
+        ddUpdateVisibility();
+        for (const control of document.querySelectorAll('#default-dataset-form input.dd-field[oninput^="ddSampleChanged"]')) {
+            if (control.value) ddLookupSample(control.id);
+        }
+        input.value = '';
+        resetCreatedDefaultDataset();
+        ddShowLoaded({ mfid: res.dataset_mfid, name: res.dataset_name });
+    } catch (e) {
+        status.textContent = `Load failed: ${e.message}`;
+    }
+}
+
+function ddClearLoaded() {
+    ddShowLoaded(null);
+    ddResetForm();
+}
+
+function ddFormMetadata() {
+    const metadata = {};
+    for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
+        const value = field.value.trim();
+        if (!value || field.closest('[data-requires-field]')?.classList.contains('hidden')) continue;
+        const section = field.dataset.section;
+        const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
+        target[field.dataset.key] = value;
+    }
+    return metadata;
+}
 
 function resetCreatedDefaultDataset() {
     ddCreated = null;
@@ -191,20 +263,29 @@ async function createDefaultDataset(event) {
         showAlert('warning', 'Please login and select a project first.');
         return;
     }
-    const metadata = {};
-    for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
-        const value = field.value.trim();
-        if (!value || field.closest('[data-requires-field]')?.classList.contains('hidden')) continue;
-        const section = field.dataset.section;
-        const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
-        target[field.dataset.key] = value;
+    await saveDefaultDataset('/b30-gc-ec/api/default-datasets', 'POST', 'Created');
+}
+
+// The loaded dataset is replaced, so the user confirms it first.
+async function overwriteDefaultDataset() {
+    if (!ddLoaded) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
     }
-    const button = document.getElementById('dd-create');
-    button.disabled = true;
+    if (!confirm(`Overwrite ${ddLoaded.name} (${ddLoaded.mfid}) with the values in the form?\n\n`
+        + 'Fields left empty are removed from it. Samples you removed from the form stay linked to it, as unlinking needs an admin. '
+        + 'To have all sample-dataset links match the form, or to keep the original as it is, cancel and use "Save as New Dataset".')) return;
+    await saveDefaultDataset(`/b30-gc-ec/api/default-datasets/${encodeURIComponent(ddLoaded.mfid)}`, 'PUT', 'Updated');
+}
+
+async function saveDefaultDataset(url, method, verb) {
+    const buttons = document.querySelectorAll('#dd-create, #dd-overwrite');
+    buttons.forEach(b => { b.disabled = true; });
     try {
-        const res = await api('/b30-gc-ec/api/default-datasets', 'POST', {
+        const res = await api(url, method, {
             dataset_name: document.getElementById('dd-dataset-name').value.trim(),
-            scientific_metadata: metadata,
+            scientific_metadata: ddFormMetadata(),
         });
         document.getElementById('dd-created-name').textContent = res.dataset_name;
         document.getElementById('dd-created-id').innerHTML = `Dataset MFID: ${escapeHtml(res.dataset_mfid)} · `
@@ -212,14 +293,17 @@ async function createDefaultDataset(event) {
         document.getElementById('dd-created').classList.remove('hidden');
         ddCreated = { mfid: res.dataset_mfid, name: res.dataset_name };
         document.getElementById('dd-print').disabled = false;
-        document.getElementById('default-dataset-form').reset();
-        ddUpdateVisibility();
-        document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
-        showAlert('success', `Created default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
+        ddShowLoaded(null);
+        ddResetForm();
+        showAlert('success', `${verb} default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
+        if (res.still_linked_samples?.length) {
+            showAlert('warning', `These samples are no longer named but are still linked to the dataset, as unlinking needs an admin: ${res.still_linked_samples.join(', ')}. `
+                + 'To have the sample links match the form exactly, save it as a new dataset instead.');
+        }
     } catch (e) {
         showAlert('error', e.message);
     } finally {
-        button.disabled = false;
+        buttons.forEach(b => { b.disabled = false; });
     }
 }
 
@@ -244,8 +328,8 @@ const GC_INGESTORS = {
 const GC_COUPLED_KEY = 'gc_coupled';
 const GC_COUPLED_KEYWORD = 'gc-coupled';
 
-// Electrode ports a mass flow controller can be assigned to (all optional): role -> label.
-// Roles are stored as mass_flow_roles (role -> controller id) on the mass flow dataset.
+// Electrode ports a mass flow device can be assigned to (all optional): role -> label.
+// Roles are stored as mass_flow_roles (role -> device id) on the mass flow dataset.
 const MASS_FLOW_ROLES = [
     ['anode_inlet', 'Anode inlet'],
     ['anode_outlet', 'Anode outlet'],
@@ -285,6 +369,7 @@ async function gcFolderSelected(fileList) {
     gcSetStatus.clear();
     gcFileSha.clear();
     gcStatusState = 'idle';
+    gcCheckInstrumentPort();
     const planEl = document.getElementById('gc-set-plan');
     if (!files.length) {
         planEl.classList.add('hidden');
@@ -307,7 +392,36 @@ async function gcFolderSelected(fileList) {
     }
     renderGcPlan();
     renderMptFolderPicks();
+    gcCheckInstrumentPort();
     await checkSetStatus(gcPlan.sets, { autoSelect: true });
+}
+
+// Warns when the channel 1 port of the current set's control file is not the one Crucible
+// records for the selected GC instrument. Never changes the selection.
+let gcPortCheckToken = 0;
+
+async function gcCheckInstrumentPort() {
+    const token = ++gcPortCheckToken;
+    const warning = document.getElementById('gc-instrument-warning');
+    warning.classList.add('hidden');
+    const instrument = document.getElementById('gc-instrument').value;
+    const set = gcCurrentSet();
+    if (!instrument || !set || !set.controlFiles.length) return;
+    try {
+        let port = '';
+        for (const control of set.controlFiles) {
+            port = window.InstrumentParsers.parseGcControlPort(await control.text());
+            if (port) break;
+        }
+        if (!port) return;
+        const res = await api('/b30-gc-ec/api/check-gc-instrument', 'POST', { gc_instrument: instrument, port });
+        if (token !== gcPortCheckToken || res.status !== 'mismatch') return;
+        const others = res.suggested.length ? ` That port belongs to ${res.suggested.join(', ')}.` : '';
+        warning.textContent = `The control file uses port ${res.port}, but ${res.instrument_name} is recorded with port ${res.expected_port}.${others} Check that the right GC is selected.`;
+        warning.classList.remove('hidden');
+    } catch (e) {
+        // The check is advisory; a failed lookup is not worth interrupting the upload for.
+    }
 }
 
 async function gcSha256(file) {
@@ -398,6 +512,7 @@ function gcSelectSet(index) {
     if (gcUploadRunning || !gcPlan || index < 0 || index >= gcPlan.sets.length) return;
     gcSetIndex = index;
     renderGcPlan();
+    gcCheckInstrumentPort();
 }
 
 function gcStatusLabel(set) {
@@ -621,7 +736,7 @@ function massFlowControllers() {
     return gcMassFlow?.packet.scientific_metadata.mass_flow_preview?.controllers || {};
 }
 
-// One row per controller found in the file, with an optional port assignment.
+// One row per mass flow device (controller or meter) found in the file, with an optional port assignment.
 function renderMassFlowMapping() {
     const el = document.getElementById('gc-mf-mapping');
     const num = (value, unit) => (value === null || value === undefined ? 'n/a' : `${value} ${unit}`);
@@ -629,19 +744,19 @@ function renderMassFlowMapping() {
         MASS_FLOW_ROLES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
     const rows = Object.entries(massFlowControllers()).map(([id, c]) => `
         <tr>
-            <td>Controller ${escapeHtml(id)}</td>
+            <td>Mass flow device ${escapeHtml(id)}</td>
             <td>${escapeHtml(c.gas || 'n/a')}</td>
             <td>${escapeHtml(num(c.mean_flow_sccm, 'sccm'))}</td>
             <td>${escapeHtml(num(c.mean_setpoint_sccm, 'sccm'))}</td>
             <td><select class="gc-mf-role" data-controller="${escapeHtml(id)}" onchange="massFlowRoleChanged(this)">${options}</select></td>
         </tr>`).join('');
     el.innerHTML = `<table class="preview-table" style="width:100%;">
-        <thead><tr><th>Controller</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Assign to (optional)</th></tr></thead>
+        <thead><tr><th>Mass flow device</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Assign to (optional)</th></tr></thead>
         <tbody>${rows}</tbody></table>`;
     el.classList.remove('hidden');
 }
 
-// A port serves one controller: choosing it on one row frees it on the others.
+// A port serves one device: choosing it on one row frees it on the others.
 function massFlowRoleChanged(changed) {
     if (!changed.value) return;
     for (const select of document.querySelectorAll('.gc-mf-role')) {
@@ -649,7 +764,7 @@ function massFlowRoleChanged(changed) {
     }
 }
 
-// role -> controller id for the assigned controllers.
+// role -> device id for the assigned devices.
 function readMassFlowRoles() {
     const roles = {};
     for (const select of document.querySelectorAll('.gc-mf-role')) {
@@ -914,7 +1029,7 @@ function renderPacketSection(prefix, title, part) {
     }
 
     html += '<h4 style="margin:10px 0 6px; color:#1a365d; border-bottom:1px solid #e2e8f0; padding-bottom:4px;">Dataset Fields</h4>';
-    html += '<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">';
+    html += '<div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; margin-bottom:12px;">';
     datasetDescriptors.forEach(desc => {
         html += `<div>
             <label style="font-weight:600; display:block; margin-bottom:2px;">${escapeHtml(desc.label)}</label>
@@ -933,7 +1048,7 @@ function renderPacketSection(prefix, title, part) {
     for (const [groupName, descs] of Object.entries(groups)) {
         html += `<details style="margin-bottom:8px; border:1px solid #e2e8f0; border-radius:4px; padding:6px 10px; background:#fff;">
             <summary style="font-weight:700; cursor:pointer; color:#2d3748;">${escapeHtml(groupName)} (${descs.length} fields)</summary>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">`;
+            <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin-top:8px;">`;
         descs.forEach(desc => {
             const val = desc.value ?? '';
             const missingBadge = desc.missing

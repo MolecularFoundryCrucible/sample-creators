@@ -3,7 +3,7 @@
 The page picks or creates one sample by barcode, the user fills in acquisition parameters,
 the dataset is created here from those form fields, and the browser then uploads the files
 straight to storage (/api/uploads) and requests ingestion. A logbook lists the instrument's
-datasets in the selected project.
+datasets recorded on the instrument, from every project.
 """
 from datetime import datetime
 
@@ -47,6 +47,16 @@ def form_metadata(dataset_fields, data):
     return out
 
 
+def loadable_form(dataset_fields, details, comment_key="comment"):
+    """The saved values a logbook Load button copies back into the entry form.
+
+    Raw stored values keyed by form field (not the logbook's display formatting), without the
+    comment, which belongs to one run.
+    """
+    return form_metadata([f for f in dataset_fields if f["key"] != comment_key],
+                         details.get("scientific_metadata") or {})
+
+
 def register_instrument_routes(bp, *, config, session_key, dataset_to_row, logbook_cols,
                                csv_filename, log_prefix):
     """Register state, sample, print, dataset and logbook routes on an instrument blueprint.
@@ -67,12 +77,14 @@ def register_instrument_routes(bp, *, config, session_key, dataset_to_row, logbo
                      sample_description=description)
         session.modified = True
 
-    def logbook_rows(project_id):
+    def logbook_rows():
+        # No project filter: the logbook lists every entry recorded on the instrument.
         return incremental_refresh_rows(
-            cache_key=(log_prefix, project_id, instrument),
+            cache_key=(log_prefix, instrument),
             fetch_summaries=lambda: cruc_client.datasets.list(
-                project_id=project_id, instrument_mfid=instrument, limit=2000),
-            build_row=dataset_to_row,
+                instrument_mfid=instrument, limit=2000),
+            build_row=lambda details: {**dataset_to_row(details),
+                                       "_form": loadable_form(config["dataset_fields"], details)},
         )
 
     def selected_project():
@@ -221,23 +233,23 @@ def register_instrument_routes(bp, *, config, session_key, dataset_to_row, logbo
 
     @bp.route("/api/recent-datasets", methods=["GET"])
     def recent_datasets():
-        project_id, err = selected_project()
+        _, err = selected_project()
         if err:
             return err
         try:
-            rows = [{k: v for k, v in row.items() if not k.startswith("_")}
-                    for row in logbook_rows(project_id)[:logbook_limit()]]
+            rows = [{k: v for k, v in row.items() if k == "_form" or not k.startswith("_")}
+                    for row in logbook_rows()[:logbook_limit()]]
             return jsonify({"rows": rows, "count": len(rows)}), 200
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
     @bp.route(f"/api/recent-datasets/{csv_filename}", methods=["GET"])
     def export_recent_datasets_csv():
-        project_id, err = selected_project()
+        _, err = selected_project()
         if err:
             return err
         try:
-            return csv_response(logbook_cols, logbook_rows(project_id)[:logbook_limit()],
+            return csv_response(logbook_cols, logbook_rows()[:logbook_limit()],
                                 csv_filename.rsplit(".", 1)[0])
         except Exception as e:
             return jsonify({"error": str(e)}), 500

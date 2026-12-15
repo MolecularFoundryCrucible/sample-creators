@@ -348,6 +348,40 @@ function resetFieldsToDefault(selector, root = document) {
         }
     });
 }
+// Sets the [data-key] fields matching selector from a saved run ({data-key: value}); fields the
+// run did not record are blanked. Checkboxes are set first, since switching one can clear the
+// fields it controls. Returns what a field could not take (e.g. a select without that option).
+function fillFormFields(selector, saved) {
+    const fields = Array.from(document.querySelectorAll(selector));
+    const checkboxes = fields.filter(el => el.type === 'checkbox');
+    const others = fields.filter(el => el.type !== 'checkbox');
+    const notify = el => {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const skipped = [];
+
+    checkboxes.forEach(el => {
+        el.checked = String(saved[el.dataset.key]) === 'true';
+        notify(el);
+    });
+    others.forEach(el => {
+        let value = saved[el.dataset.key];
+        if (el.dataset.rangeIndex !== undefined) {
+            value = Array.isArray(value) ? value[Number(el.dataset.rangeIndex)] : '';
+        }
+        value = value == null ? '' : String(value);
+        el.value = value;
+        if (el.value === '' && value !== '') {
+            const label = el.closest('.form-group')?.querySelector('label')?.textContent || el.dataset.key;
+            skipped.push(`${label} (${value})`);
+        }
+    });
+    // Notify only once everything is set, so handlers see the whole run.
+    others.forEach(notify);
+    return skipped;
+}
+
 // ========== Tabs ==========
 
 function switchTab(tabId) {

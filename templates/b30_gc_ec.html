@@ -96,12 +96,13 @@
                 <div class="params-row">
                     <div class="form-group">
                         <label for="gc-instrument">GC instrument <span class="help-text">(required with GC files)</span></label>
-                        <select id="gc-instrument">
+                        <select id="gc-instrument" onchange="gcCheckInstrumentPort()">
                             <option value="" selected>Select GC instrument…</option>
                             {% for instrument in gc_instruments %}
-                            <option value="{{ instrument.id }}">{{ instrument.name }}</option>
+                            <option value="{{ instrument.id }}">{{ instrument.name or instrument.id }}</option>
                             {% endfor %}
                         </select>
+                        <div id="gc-instrument-warning" class="alert alert-warning hidden"></div>
                         <p class="help-text">The GC dataset is filed under this instrument and linked to its latest calibration from before the run.</p>
                     </div>
                     <div class="form-group">
@@ -132,7 +133,7 @@
                     <input type="file" id="gc-mf-file" accept=".txt" onchange="gcMassFlowSelected(this.files)">
                     <div id="gc-mf-status" class="info-text" style="margin-top:4px;">No mass flow file selected</div>
                     <div id="gc-mf-mapping" class="hidden" style="margin-top:8px;"></div>
-                    <p class="help-text">The LabVIEW mass flow log. Uploaded to its own mass flow dataset next to the GC and EC datasets. Assigning a controller to an electrode port is optional and can differ per experiment.</p>
+                    <p class="help-text">The LabVIEW mass flow log. Uploaded to its own mass flow dataset next to the GC and EC datasets. Assigning a mass flow device to an electrode port is optional and can differ per experiment.</p>
                 </div>
 
                 <div class="form-group">
@@ -179,7 +180,18 @@
 <div id="tab-default-dataset" class="tab-panel" style="display:none;">
     <section class="section">
         <h2>Default Parameters Dataset</h2>
-        <p class="help-text">Records an experiment's usual setup and samples. Load it on the Entry tab to fill the sample slots of an upload.</p>
+        <p class="help-text">Records an experiment's usual setup and samples. Load it on the Entry tab to fill the sample slots of an upload.
+            To change one, scan its MFID below, edit the fields, then save it as a new dataset or overwrite it.</p>
+        <div class="form-group">
+            <label for="dd-load-mfid"><strong>Existing Default Parameters Dataset</strong> (optional)</label>
+            <div class="input-row" style="max-width:480px;">
+                <input type="text" id="dd-load-mfid" placeholder="Scan dataset MFID"
+                       onkeydown="if(event.key==='Enter') { event.preventDefault(); ddLoadDataset(); }">
+                <button class="btn btn-secondary" type="button" onclick="ddLoadDataset()">Load</button>
+                <button class="btn btn-secondary" type="button" id="dd-clear" onclick="ddClearLoaded()" style="display:none;">Clear</button>
+            </div>
+            <div id="dd-loaded" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
+        </div>
         <form id="default-dataset-form" onsubmit="createDefaultDataset(event)">
             <div class="form-group">
                 <label for="dd-dataset-name"><strong>Dataset Name</strong></label>
@@ -216,6 +228,7 @@
             {% endfor %}
             <div class="button-row" style="margin-top:16px;">
                 <button type="submit" class="btn btn-primary" id="dd-create">Create Default Parameters Dataset</button>
+                <button type="button" class="btn btn-secondary" id="dd-overwrite" onclick="overwriteDefaultDataset()" style="display:none;">Overwrite Loaded Dataset</button>
             </div>
         </form>
         <div id="dd-created" class="dataset-saved hidden">

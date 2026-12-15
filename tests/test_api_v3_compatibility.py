@@ -92,7 +92,6 @@ class ApiV3PayloadTests(unittest.TestCase):
 
         with patch("routes.b30_sputter.cruc_client.datasets.list", return_value=datasets) as list_datasets:
             result = _get_filtered_dataset_summaries(
-                "test-project",
                 "0tfn1vtxesrdn000waaft9ntrg",
                 calibration_sample,
                 "Calibration only",
@@ -100,7 +99,6 @@ class ApiV3PayloadTests(unittest.TestCase):
 
         self.assertEqual([dataset["unique_id"] for dataset in result], ["calibration-dataset"])
         list_datasets.assert_called_once_with(
-            project_id="test-project",
             instrument_mfid="0tfn1vtxesrdn000waaft9ntrg",
             include_links=True,
             limit=2000,

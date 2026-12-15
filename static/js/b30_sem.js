@@ -3,7 +3,7 @@
 
 const INSTRUMENT_PAGE = {
     apiBase: '/b30-sem',
-    logbookCols: ['Date', 'User', 'Vacuum', 'Spot', 'HV (V)', 'Current (A)',
+    logbookCols: ['Date', 'User', 'Vacuum', 'Spot', 'HV (V)', 'Current (µA)',
                   'Pressure (Torr)', 'EDX', 'Energy (keV)', 'Comment'],
     csvFilename: 'b30_sem_recent_datasets.csv',
 
