@@ -57,7 +57,7 @@ TARGET_MATERIAL_OPTIONS = [
     "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cr", "Cu",
     "CuAlO2", "Fe", "Ga2O3", "Gd", "Ge", "In", "Ir", "ITO", "Mn", "Nb", "Ni",
     "Ni75Mo25", "Ni85Mo15", "Pd", "Pt", "Ru", "Sb", "SiO2", "Sn", "SnO2",
-    "SrTiO3", "Ta", "Ta2O5", "Ti", "V", "W", "Zn", "Zr", "Other"
+    "SrTiO3", "Ta", "Ta2O5", "Ti", "TiO2", "V", "W", "Zn", "Zr", "Other"
 ]
 
 POWER_SOURCE_OPTIONS = [

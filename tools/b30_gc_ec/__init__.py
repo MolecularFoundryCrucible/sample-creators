@@ -11,6 +11,7 @@ as sample_roles on the parent. The sample tabs reuse the electrochemistry sample
 """
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import time
@@ -61,6 +62,13 @@ GC_INSTRUMENTS = (
     {"id": "b30_sri_gc4", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
     {"id": "b30_sri_gc5", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
 )
+# What a mass flow device can serve (all optional, up to one device each): the electrode ports, then
+# spare purposes for further devices. Recorded as mass_flow_roles (purpose -> device id).
+MASS_FLOW_PURPOSES = (
+    ("anode_inlet", "Anode inlet"), ("anode_outlet", "Anode outlet"),
+    ("cathode_inlet", "Cathode inlet"), ("cathode_outlet", "Cathode outlet"),
+    *((f"other_{n}", f"Other {n}") for n in range(1, 6)),
+)
 # Which stream the GC analyzes; recorded as gc_stream.
 GC_STREAMS = ("cathode", "anode")
 DEFAULT_GC_STREAM = "cathode"
@@ -109,12 +117,13 @@ BLUEPRINT = b30_gc_ec_bp
 
 @b30_gc_ec_bp.route("/")
 def page():
+    gc_instruments = _all_gc_instrument_details()
     return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
                            parallel_ingestion=api_merges_nested_metadata(),
                            sample_slots=SAMPLE_SLOTS, ec_sample_types=EC_SAMPLE_TYPES,
-                           gc_instruments=_all_gc_instrument_details(), gc_streams=GC_STREAMS,
-                           default_gc_stream=DEFAULT_GC_STREAM,
-                           default_dataset_sections=DEFAULT_DATASET_SECTIONS)
+                           gc_instruments=gc_instruments, gc_streams=GC_STREAMS,
+                           default_gc_stream=DEFAULT_GC_STREAM, mass_flow_purposes=MASS_FLOW_PURPOSES,
+                           default_dataset_sections=_default_dataset_sections_for_page(gc_instruments))
 
 
 # crucible-api merges nested scientific metadata from 4.3.0 on (PR #566). Before that, files of
@@ -877,7 +886,10 @@ def set_status():
 # A "default parameters" dataset holds an experiment's usual setup (cell, electrodes, GC, linked
 # samples). Loading one fills the upload's sample slots; the upload records its MFID. Sections map
 # to scientific_metadata[section][field] ("" = top level). "sample" fields hold a sample MFID and
-# name the upload slot they fill. Fields follow the first GC-EC design; scientists will review them.
+# name the upload slot they fill. A field with "entry" sets a choice of the Entry tab (the GC, the
+# mass flow device purposes) instead of an editable parameter: it is not shown in the preview or
+# saved as default_parameters. In a section with "unique", no two fields may hold the same value.
+# Fields follow the first GC-EC design; scientists will review them.
 DEFAULT_DATASET_MEASUREMENT = "GC-EC default parameters"
 _ELECTRODE_TYPES = ["GDE", "thin film", "patterned film", "nanoparticle", "foil", "mesh", "RDE", "RRDE",
                     "pellet", "single crystal", "MEA", "flow field plate"]
@@ -925,9 +937,20 @@ DEFAULT_DATASET_SECTIONS = [
          "placeholder": "e.g. 0.197", "requires": _THREE_ELECTRODE},
     ]},
     {"key": "GC", "label": "GC Setup", "fields": [
+        {"key": "instrument", "label": "GC Instrument", "type": "select", "entry": True,
+         "options": [i["id"] for i in GC_INSTRUMENTS], "option_labels": {}},
+        {"key": "stream", "label": "Stream Analyzed by the GC", "type": "select", "entry": True,
+         "options": list(GC_STREAMS)},
         {"key": "carrier_gas_1", "label": "Carrier Gas 1", "type": "select", "options": ["Ar", "N2", "He"]},
         {"key": "carrier_gas_2", "label": "Carrier Gas 2", "type": "select", "options": ["n/a", "Ar", "N2", "He"]},
         {"key": "sample_loop_volume_uL", "label": "Sample Loop Volume (µL)", "type": "text", "placeholder": "e.g. 1000"},
+    ]},
+    # The mass flow device (its ID in the mass flow file) serving each purpose; a device has one
+    # purpose. The page lists the devices and lets the user pick each one's purpose ("layout"), but
+    # the dataset stores purpose -> device.
+    {"key": "mass_flow", "label": "Mass Flow Devices", "unique": True, "layout": "devices", "fields": [
+        {"key": role, "label": f"{label} Device", "type": "text", "entry": True}
+        for role, label in MASS_FLOW_PURPOSES
     ]},
     {"key": "membrane", "label": "Membrane", "fields": [
         {"key": "sample_mfid", "label": "Membrane MFID", "type": "sample", "slot": "membrane"},
@@ -936,6 +959,16 @@ DEFAULT_DATASET_SECTIONS = [
     {"key": "cathode", "label": "Cathode", "fields": _electrode_fields("cathode", "catholyte")},
 ]
 _MAX_TEXT = 2000
+
+
+def _default_dataset_sections_for_page(instruments: list[dict]) -> list[dict]:
+    """The sections with the GC instrument names Crucible gives (the id where it has none)."""
+    sections = copy.deepcopy(DEFAULT_DATASET_SECTIONS)
+    labels = {i["id"]: i["name"] or i["id"] for i in instruments}
+    for field in (f for section in sections for f in section["fields"]):
+        if "option_labels" in field:
+            field["option_labels"] = labels
+    return sections
 
 
 def _current_default_layout(metadata: dict) -> dict:
@@ -978,7 +1011,8 @@ def _default_dataset_slots(metadata: dict) -> dict:
 
 
 def _default_dataset_parameters(metadata: dict) -> dict:
-    """The non-sample values of a default-parameters dataset, shaped like its metadata."""
+    """The editable values of a default-parameters dataset (neither samples nor Entry tab choices),
+    shaped like its metadata."""
     metadata = _current_default_layout(metadata)
     params = {}
     for section in DEFAULT_DATASET_SECTIONS:
@@ -986,7 +1020,8 @@ def _default_dataset_parameters(metadata: dict) -> dict:
         if not isinstance(values, dict):
             continue
         found = {f["key"]: values[f["key"]].strip() for f in section["fields"]
-                 if f["type"] != "sample" and isinstance(values.get(f["key"]), str) and values[f["key"]].strip()}
+                 if f["type"] != "sample" and not f.get("entry")
+                 and isinstance(values.get(f["key"]), str) and values[f["key"]].strip()}
         if section["key"]:
             if found:
                 params[section["key"]] = found
@@ -1045,6 +1080,11 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
                     return None, [], f"{label}: {e}"
                 samples.append(value)
             values[field["key"]] = value[:_MAX_TEXT]
+        if section.get("unique"):
+            held = [values[f["key"]] for f in section["fields"] if f.get("entry") and f["key"] in values]
+            repeated = sorted({v for v in held if held.count(v) > 1})
+            if repeated:
+                return None, [], f"{section['label']}: {', '.join(repeated)} given more than once"
         if section["key"]:
             if values:
                 metadata[section["key"]] = values

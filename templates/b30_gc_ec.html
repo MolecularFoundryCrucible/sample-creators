@@ -50,7 +50,7 @@
                         <button class="btn btn-primary" type="button" onclick="gcLoadDefaultParameters()">Load</button>
                     </div>
                     <div id="gc-default-parameters-status" class="field-text" style="font-size:12px; color:#718096; margin-top:2px;"></div>
-                    <p class="help-text">Fills the empty sample slots from a default-parameters dataset (Default Dataset tab); the upload records which one was used.</p>
+                    <p class="help-text">Fills the empty sample slots, the GC instrument if none is selected, the GC stream and the purposes of mass flow devices that have none from a default-parameters dataset (Default Dataset tab); the upload records which one was used.</p>
                 </div>
             </section>
 
@@ -133,7 +133,7 @@
                     <input type="file" id="gc-mf-file" accept=".txt" onchange="gcMassFlowSelected(this.files)">
                     <div id="gc-mf-status" class="info-text" style="margin-top:4px;">No mass flow file selected</div>
                     <div id="gc-mf-mapping" class="hidden" style="margin-top:8px;"></div>
-                    <p class="help-text">The LabVIEW mass flow log. Uploaded to its own mass flow dataset next to the GC and EC datasets. Assigning a mass flow device to an electrode port is optional and can differ per experiment.</p>
+                    <p class="help-text">The LabVIEW mass flow log. Uploaded to its own mass flow dataset next to the GC and EC datasets. Giving a mass flow device a purpose (an electrode port or "Other") is optional, can differ per experiment and is possible for up to 9 devices.</p>
                 </div>
 
                 <div class="form-group">
@@ -143,7 +143,7 @@
 
                 <div class="form-group">
                     <label>Comments</label>
-                    <textarea id="gc-comments" rows="3" placeholder="Optional notes for this experiment" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
+                    <textarea id="gc-comments" rows="3" placeholder="Optional notes for this experiment, e.g. what the mass flow devices assigned to Other measure" style="width:100%; padding:8px; border:1px solid #cbd5e0; border-radius:4px;"></textarea>
                 </div>
 
                 <div class="button-row" style="margin-top:16px;">
@@ -180,7 +180,7 @@
 <div id="tab-default-dataset" class="tab-panel" style="display:none;">
     <section class="section">
         <h2>Default Parameters Dataset</h2>
-        <p class="help-text">Records an experiment's usual setup and samples. Load it on the Entry tab to fill the sample slots of an upload.
+        <p class="help-text">Records an experiment's usual setup and samples. Load it on the Entry tab to fill the sample slots, the GC choice and the mass flow device purposes of an upload.
             To change one, scan its MFID below, edit the fields, then save it as a new dataset or overwrite it.</p>
         <div class="form-group">
             <label for="dd-load-mfid"><strong>Existing Default Parameters Dataset</strong> (optional)</label>
@@ -200,15 +200,32 @@
             {% for section in default_dataset_sections %}
             <div class="subsection-divider"></div>
             <div class="subsection-header">{{ section.label }}</div>
+            {% if section.layout == 'devices' %}
+            <p class="help-text">Name each mass flow device as it is called in the mass flow file and choose what it serves. Devices without a purpose are fine. The devices assigned to Other can be described in the Comments on the Entry tab.</p>
             <div class="params-grid">
-                {% for field in section.fields %}
+                {% for n in range(1, mass_flow_purposes | length + 1) %}
+                <div class="form-group">
+                    <label for="dd-device-{{ n }}">Device {{ n }}</label>
+                    <div class="input-row">
+                        <input type="text" id="dd-device-{{ n }}" class="dd-device" placeholder="Device ID in the mass flow file">
+                        <select class="dd-purpose" aria-label="Purpose of device {{ n }}" onchange="ddPurposeChanged(this)">
+                            <option value="">No purpose</option>
+                            {% for role, label in mass_flow_purposes %}<option value="{{ role }}">{{ label }}</option>{% endfor %}
+                        </select>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+            <div class="params-grid">
+                {% for field in section.fields if not (field.entry and section.layout == 'devices') %}
                 {%- set field_id = 'dd-' ~ (section.key or 'top') ~ '-' ~ field.key -%}
                 <div class="form-group{% if field.type == 'sample' %} span-2{% endif %}"{% if field.requires %} data-requires-section="{{ section.key }}" data-requires-field="{{ field.requires.field }}" data-requires-value="{{ field.requires.value }}"{% endif %}>
                     <label for="{{ field_id }}">{{ field.label }}</label>
                     {% if field.type == 'select' %}
                     <select id="{{ field_id }}" class="dd-field" data-section="{{ section.key }}" data-key="{{ field.key }}" onchange="ddUpdateVisibility()">
                         <option value="">Select…</option>
-                        {% for option in field.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
+                        {% for option in field.options %}<option value="{{ option }}">{{ field.option_labels.get(option, option) if field.option_labels else option }}</option>{% endfor %}
                     </select>
                     {% elif field.type == 'sample' %}
                     <div class="input-row">
@@ -244,6 +261,7 @@
 <script>
 const GC_PARALLEL_INGESTION = {{ parallel_ingestion | default(false) | tojson }};
 const DEFAULT_DATASET_SECTIONS = {{ default_dataset_sections | tojson }};
+const MASS_FLOW_PURPOSES = {{ mass_flow_purposes | tojson }};
 const EC_SAMPLE_TYPES = {{ ec_sample_types | default({}) | tojson }};
 </script>
 {{ vite_entry('upload') }}

@@ -92,7 +92,7 @@ window.onEcSampleCreated = (typeKey, sample) => {
 
 // ========== Default parameters ==========
 
-let gcDefaultParameters = null; // { dataset_mfid, dataset_name, parameters } once loaded
+let gcDefaultParameters = null; // { dataset_mfid, dataset_name, parameters, massFlowRoles } once loaded
 
 function gcDefaultParametersChanged() {
     gcDefaultParameters = null;
@@ -112,7 +112,10 @@ async function gcLoadDefaultParameters() {
     status.textContent = 'Loading…';
     try {
         const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
-        gcDefaultParameters = { dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name, parameters: res.parameters || {} };
+        gcDefaultParameters = {
+            dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name, parameters: res.parameters || {},
+            massFlowRoles: (res.values || {}).mass_flow || {},
+        };
         const filled = [];
         for (const [role, sampleMfid] of Object.entries(res.slots || {})) {
             const slot = document.getElementById(`gc-${role}-mfid`);
@@ -121,10 +124,27 @@ async function gcLoadDefaultParameters() {
             filled.push(role.replace('_', ' '));
             gcLookupMaterial(role);
         }
+        // The stream always has a value, so the dataset's replaces it; the GC only fills an empty choice.
+        const gcChoice = (res.values || {}).GC || {};
+        if (gcChoice.stream && setSelectValue('gc-stream', gcChoice.stream)) filled.push('GC stream');
+        if (gcChoice.instrument && !document.getElementById('gc-instrument').value
+            && setSelectValue('gc-instrument', gcChoice.instrument)) {
+            filled.push('GC instrument');
+            gcCheckInstrumentPort();
+        }
+        if (applyDefaultMassFlowRoles()) filled.push('mass flow purposes');
         status.textContent = `✓ ${res.dataset_name}` + (filled.length ? ` (filled: ${filled.join(', ')})` : '');
     } catch (e) {
         status.textContent = `Load failed: ${e.message}`;
     }
+}
+
+// Selects the option with this value, if the select has one; returns whether it did.
+function setSelectValue(id, value) {
+    const select = document.getElementById(id);
+    if (!select || !Array.from(select.options).some(o => o.value === value)) return false;
+    select.value = value;
+    return true;
 }
 
 // ========== Default Dataset tab ==========
@@ -146,6 +166,26 @@ function ddUpdateVisibility() {
         const control = document.querySelector(
             `#default-dataset-form .dd-field[data-section="${wrapper.dataset.requiresSection}"][data-key="${wrapper.dataset.requiresField}"]`);
         wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
+    }
+}
+
+// A purpose is served by one device: choosing it on one row frees it on the others. Any number of
+// devices can have no purpose.
+function ddPurposeChanged(changed) {
+    if (!changed.value) return;
+    for (const select of document.querySelectorAll('#default-dataset-form .dd-purpose')) {
+        if (select !== changed && select.value === changed.value) select.value = '';
+    }
+}
+
+// Lists the devices of a loaded dataset (purpose -> device) in the device rows, in purpose order.
+function ddShowMassFlowRoles(roles) {
+    const rows = Array.from(document.querySelectorAll('#default-dataset-form .dd-device'));
+    for (const [role] of MASS_FLOW_PURPOSES) {
+        if (!roles[role] || !rows.length) continue;
+        const row = rows.shift();
+        row.value = roles[role];
+        row.closest('.input-row').querySelector('.dd-purpose').value = role;
     }
 }
 
@@ -218,6 +258,7 @@ async function ddLoadDataset() {
                 if (control) control.value = value;
             }
         }
+        ddShowMassFlowRoles((res.values || {}).mass_flow || {});
         ddUpdateVisibility();
         for (const control of document.querySelectorAll('#default-dataset-form input.dd-field[oninput^="ddSampleChanged"]')) {
             if (control.value) ddLookupSample(control.id);
@@ -243,6 +284,11 @@ function ddFormMetadata() {
         const section = field.dataset.section;
         const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
         target[field.dataset.key] = value;
+    }
+    for (const row of document.querySelectorAll('#default-dataset-form .dd-device')) {
+        const device = row.value.trim();
+        const purpose = row.closest('.input-row').querySelector('.dd-purpose').value;
+        if (device && purpose) metadata.mass_flow = { ...metadata.mass_flow, [purpose]: device };
     }
     return metadata;
 }
@@ -327,15 +373,6 @@ const GC_INGESTORS = {
 // Flag on each EC dataset: the run is to be paired with the GC data (the server's GC_COUPLED_KEY).
 const GC_COUPLED_KEY = 'gc_coupled';
 const GC_COUPLED_KEYWORD = 'gc-coupled';
-
-// Electrode ports a mass flow device can be assigned to (all optional): role -> label.
-// Roles are stored as mass_flow_roles (role -> device id) on the mass flow dataset.
-const MASS_FLOW_ROLES = [
-    ['anode_inlet', 'Anode inlet'],
-    ['anode_outlet', 'Anode outlet'],
-    ['cathode_inlet', 'Cathode inlet'],
-    ['cathode_outlet', 'Cathode outlet'],
-];
 
 let gcPlan = null;
 let gcSetIndex = 0;
@@ -736,12 +773,12 @@ function massFlowControllers() {
     return gcMassFlow?.packet.scientific_metadata.mass_flow_preview?.controllers || {};
 }
 
-// One row per mass flow device (controller or meter) found in the file, with an optional port assignment.
+// One row per mass flow device (controller or meter) found in the file, with an optional purpose.
 function renderMassFlowMapping() {
     const el = document.getElementById('gc-mf-mapping');
     const num = (value, unit) => (value === null || value === undefined ? 'n/a' : `${value} ${unit}`);
-    const options = '<option value="">Not assigned</option>' +
-        MASS_FLOW_ROLES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
+    const options = '<option value="">No purpose</option>' +
+        MASS_FLOW_PURPOSES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
     const rows = Object.entries(massFlowControllers()).map(([id, c]) => `
         <tr>
             <td>Mass flow device ${escapeHtml(id)}</td>
@@ -751,12 +788,30 @@ function renderMassFlowMapping() {
             <td><select class="gc-mf-role" data-controller="${escapeHtml(id)}" onchange="massFlowRoleChanged(this)">${options}</select></td>
         </tr>`).join('');
     el.innerHTML = `<table class="preview-table" style="width:100%;">
-        <thead><tr><th>Mass flow device</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Assign to (optional)</th></tr></thead>
+        <thead><tr><th>Mass flow device</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Purpose (optional)</th></tr></thead>
         <tbody>${rows}</tbody></table>`;
     el.classList.remove('hidden');
+    applyDefaultMassFlowRoles();
 }
 
-// A port serves one device: choosing it on one row frees it on the others.
+// Gives the devices of the mass flow file the purposes the loaded default parameters name, like the
+// sample slots only where neither the device nor the purpose is chosen yet. Returns how many it set.
+function applyDefaultMassFlowRoles() {
+    const selects = Array.from(document.querySelectorAll('.gc-mf-role'));
+    let applied = 0;
+    const devices = gcDefaultParameters?.massFlowRoles || {};
+    for (const [role] of MASS_FLOW_PURPOSES) {
+        const device = devices[role];
+        if (!device) continue;
+        const select = selects.find(s => s.dataset.controller === device);
+        if (!select || select.value || selects.some(s => s.value === role)) continue;
+        select.value = role;
+        applied++;
+    }
+    return applied;
+}
+
+// A purpose is served by one device: choosing it on one row frees it on the others.
 function massFlowRoleChanged(changed) {
     if (!changed.value) return;
     for (const select of document.querySelectorAll('.gc-mf-role')) {
@@ -1079,9 +1134,12 @@ function renderDefaultParameters(prepareRes) {
         <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved on the GC-EC parent as default_parameters.</p>`;
     for (const section of DEFAULT_DATASET_SECTIONS) {
         const given = (section.key ? values[section.key] : values) || {};
+        // Entry tab choices (GC, mass flow device purposes) are set there, not shown here.
+        const fields = section.fields.filter(field => !field.entry);
+        if (!fields.length) continue;
         html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
         html += '<div class="params-grid">';
-        for (const field of section.fields) {
+        for (const field of fields) {
             const id = `dp_${section.key || 'top'}_${field.key}`;
             let control;
             if (field.type === 'sample') {

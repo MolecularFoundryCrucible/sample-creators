@@ -1030,6 +1030,40 @@ class B30GcEcTests(unittest.TestCase):
             "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte},
         })
 
+    def test_gc_choice_and_mass_flow_purposes_are_saved_and_loaded_but_are_not_preview_parameters(self):
+        self.crucible_instruments()
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        metadata = self.default_metadata(cell, anolyte)
+        metadata["GC"].update(instrument="b30_sri_gc2", stream="anode")
+        metadata["mass_flow"] = {"cathode_inlet": "1", "anode_outlet": "3", "other_5": "9"}
+        dsid = self.client.post("/b30-gc-ec/api/default-datasets", json={
+            "dataset_name": "TEST_defaults", "scientific_metadata": metadata}).get_json()["dataset_mfid"]
+        saved = self.store["datasets"][dsid]["scientific_metadata"]
+        self.assertEqual(saved["GC"]["instrument"], "b30_sri_gc2")
+        self.assertEqual(saved["mass_flow"], metadata["mass_flow"])
+
+        res = self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": dsid}).get_json()
+        self.assertEqual(res["values"]["GC"]["stream"], "anode")
+        self.assertEqual(res["values"]["mass_flow"], metadata["mass_flow"])
+        self.assertEqual(res["parameters"]["GC"], {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"})
+        self.assertNotIn("mass_flow", res["parameters"])
+
+        for section, value in (("GC", {"instrument": "b30_sri_gc9"}), ("GC", {"stream": "side"}),
+                               ("mass_flow", {"anode_inlet": "2", "other_1": "2"})):
+            bad = self.default_metadata(cell, anolyte, {"mass_flow": {}})
+            bad[section].update(value)
+            with self.subTest(value=value):
+                res = self.client.post("/b30-gc-ec/api/default-datasets", json={
+                    "dataset_name": "TEST_bad", "scientific_metadata": bad})
+                self.assertEqual(res.status_code, 400, res.get_data(as_text=True))
+
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        self.assertIn('data-section="GC" data-key="instrument"', html)
+        self.assertIn('<option value="b30_sri_gc2">Crucible GC 2</option>', html)
+        self.assertEqual(html.count('class="dd-device"'), 9)
+        self.assertNotIn('data-section="mass_flow" data-key="anode_inlet"', html)
+        self.assertIn('["other_5", "Other 5"]', html)
+
     def test_overwriting_a_default_dataset_replaces_its_values_and_links_new_samples(self):
         cell, anolyte, membrane = self.sample("Cell"), self.sample("Anolyte"), self.sample("Membrane")
         dsid = self.create_defaults(cell, anolyte)
