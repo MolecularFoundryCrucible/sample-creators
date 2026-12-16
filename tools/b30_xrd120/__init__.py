@@ -36,7 +36,7 @@ def _is_child(details: dict) -> bool:
 
 
 PAGE = RigakuXrdPage(key=KEY, instrument_mfid=INSTRUMENT_MFID, ingestor=INGESTOR,
-                     extension=".ras", is_child=_is_child)
+                     extension=".ras", is_child=_is_child, logbook_all_projects=True)
 
 b30_xrd120_bp = Blueprint("b30_xrd120", __name__)
 BLUEPRINT = b30_xrd120_bp

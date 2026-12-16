@@ -170,6 +170,15 @@ class Xrd120Tests(unittest.TestCase):
         self.assertEqual(csv.status_code, 200)
         self.assertIn("1114-1.ras", csv.get_data(as_text=True))
 
+    def test_logbook_lists_the_instrument_across_projects(self):
+        from crucible.models import Dataset
+        cruc_client.datasets.create(Dataset(
+            dataset_name="elsewhere", owner=ORCID, project_id="proj-2",
+            instrument_mfid=xrd.INSTRUMENT_MFID, data_format="ras", measurement="XRD"),
+            scientific_metadata={"source_file": "other.ras"})
+        rows = self.client.get("/b30-xrd120/api/recent-datasets").get_json()["rows"]
+        self.assertEqual([r["File"] for r in rows], ["other.ras"])
+
     def test_logbook_hides_ingestor_child_datasets(self):
         from crucible.models import Dataset
         parent = self.client.post("/b30-xrd120/api/create-datasets", json={
