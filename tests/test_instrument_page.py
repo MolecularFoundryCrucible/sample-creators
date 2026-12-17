@@ -5,9 +5,10 @@ from unittest.mock import patch
 os.environ.setdefault("CRUCIBLE_API_KEY", "test-api-key")
 
 from app import create_app  # noqa: E402
-from config import B30_RAMAN_CONFIG  # noqa: E402
+from config import B30_RAMAN_CONFIG, B30_SEM_CONFIG  # noqa: E402
 from routes.b30_raman import _dataset_to_row as raman_row  # noqa: E402
-from routes.instrument_page import form_metadata  # noqa: E402
+from routes.instrument_page import form_metadata, loadable_form  # noqa: E402
+from tools.b30_sem import _dataset_to_row as sem_row  # noqa: E402
 
 DATASET = "0tkn2knjast3h0008nyq9zps2c"
 FIELDS = [
@@ -28,6 +29,26 @@ class FormMetadataTests(unittest.TestCase):
     def test_empty_and_invalid_values_are_left_out(self):
         out = form_metadata(FIELDS, {"comment": " ", "laser_wavelength_nm": "abc", "raman_shift_range_cm-1": [150]})
         self.assertEqual(out, {})
+
+
+class LoadableFormTests(unittest.TestCase):
+    def test_raw_stored_values_without_the_comment(self):
+        out = loadable_form(B30_SEM_CONFIG["dataset_fields"], {"scientific_metadata": {
+            "vacuum_level": "High", "spot_size": 3.5, "emission_current_A": 1e-4, "edx_used": True,
+            "comment": "one run only"}})
+        self.assertEqual(out, {"vacuum_level": "High", "spot_size": 3.5, "emission_current_A": 1e-4,
+                               "edx_used": True})
+
+    def test_no_metadata_gives_an_empty_form(self):
+        self.assertEqual(loadable_form(B30_SEM_CONFIG["dataset_fields"], {}), {})
+
+
+class SemLogbookTests(unittest.TestCase):
+    def test_current_in_microamps_and_pressure_in_scientific_notation(self):
+        row = sem_row({"timestamp": "2026-06-18T11:02:18", "scientific_metadata": {
+            "emission_current_A": 2.5e-7, "chamber_pressure_Torr": 1.234e-5}})
+        self.assertEqual((row["Current (µA)"], row["Pressure (Torr)"]), ("0.25", "1.2e-05"))
+        self.assertEqual(sem_row({"timestamp": "2026-06-18T11:02:18"})["Current (µA)"], "")
 
 
 class RamanPageTests(unittest.TestCase):
@@ -70,6 +91,17 @@ class RamanPageTests(unittest.TestCase):
             "objective": "x50", "raman_shift_range_cm-1": [150.0, 1500.0], "raman_spectra": {"a.ngs": {}, "b.ngs": {}}}})
         self.assertEqual((row["Date"], row["Laser (nm)"], row["Exposure (s)"], row["Range (1/cm)"], row["Spectra"]),
                          ("2026-06-18 11:02", "532.06", "60", "150–1500", "2"))
+
+    def test_logbook_rows_carry_the_settings_load_copies(self):
+        details = {"unique_id": "ds-load", "timestamp": "2026-06-18T11:02:18", "scientific_metadata": {
+            "laser_wavelength_nm": 532.06, "raman_shift_range_cm-1": [150.0, 1500.0], "comment": "c"}}
+        with patch("routes.instrument_page.cruc_client.datasets.list",
+                   return_value=[{"unique_id": "ds-load", "timestamp": details["timestamp"]}]),              patch("routes.deposition_common.cruc_client.datasets.get", return_value=details):
+            r = self.client.get("/b30-raman/api/recent-datasets")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        row = r.get_json()["rows"][0]
+        self.assertEqual(row["_form"], {"laser_wavelength_nm": 532.06, "raman_shift_range_cm-1": [150.0, 1500.0]})
+        self.assertNotIn("_dataset_id", row)
 
 
 if __name__ == "__main__":

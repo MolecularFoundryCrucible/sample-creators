@@ -11,9 +11,12 @@ as sample_roles on the parent. The sample tabs reuse the electrochemistry sample
 """
 from __future__ import annotations
 
+import copy
 import logging
+import math
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from crucible.utils.identifiers import is_mfid
 from flask import Blueprint, jsonify, render_template, request
@@ -52,12 +55,20 @@ INSTRUMENT_MFID = "0tmfg17radzgf000w544pxmwer"
 # The GCs a GC set can come from. The user picks one by name; its (production) MFID sets the
 # instrument of the GC dataset and decides whose calibration is linked. Resolve MFIDs with
 # instrument_mfid() while handling a request, as staging maps them to its own instruments.
+# Names and control-file ports (other_id) come from Crucible, see _gc_instrument_details().
 GC_INSTRUMENTS = (
-    {"id": "b30_sri_gc1", "name": "b30 - SRI GC #1 N10754", "mfid": "0tmfg17radzgf000w544pxmwer"},
-    {"id": "b30_sri_gc2", "name": "b30 - SRI GC #2 N11486", "mfid": "0tnvwym1whst3000t7cvje7ew4"},
-    {"id": "b30_sri_gc3", "name": "b30 - SRI GC #3 N9825", "mfid": "06h66106d1r6sc9sbjjx0zr6qc"},
-    {"id": "b30_sri_gc4", "name": "b30 - SRI GC #4 N10752", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
-    {"id": "b30_sri_gc5", "name": "b30 - SRI GC #5 N10753", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
+    {"id": "b30_sri_gc1", "mfid": "0tmfg17radzgf000w544pxmwer"},
+    {"id": "b30_sri_gc2", "mfid": "0tnvwym1whst3000t7cvje7ew4"},
+    {"id": "b30_sri_gc3", "mfid": "06h66106d1r6sc9sbjjx0zr6qc"},
+    {"id": "b30_sri_gc4", "mfid": "06h660d7gntjs3ehajcb2j0xxc"},
+    {"id": "b30_sri_gc5", "mfid": "06h65zp9pdya1b08j0rtbrsfpr"},
+)
+# What a mass flow device can serve (all optional, up to one device each): the electrode ports, then
+# spare purposes for further devices. Recorded as mass_flow_roles (purpose -> device id).
+MASS_FLOW_PURPOSES = (
+    ("anode_inlet", "Anode inlet"), ("anode_outlet", "Anode outlet"),
+    ("cathode_inlet", "Cathode inlet"), ("cathode_outlet", "Cathode outlet"),
+    *((f"other_{n}", f"Other {n}") for n in range(1, 6)),
 )
 # Which stream the GC analyzes; recorded as gc_stream.
 GC_STREAMS = ("cathode", "anode")
@@ -107,12 +118,13 @@ BLUEPRINT = b30_gc_ec_bp
 
 @b30_gc_ec_bp.route("/")
 def page():
+    gc_instruments = _all_gc_instrument_details()
     return render_template("b30_gc_ec.html", tool_config=TOOL_CONFIG,
                            parallel_ingestion=api_merges_nested_metadata(),
                            sample_slots=SAMPLE_SLOTS, ec_sample_types=EC_SAMPLE_TYPES,
-                           gc_instruments=GC_INSTRUMENTS, gc_streams=GC_STREAMS,
-                           default_gc_stream=DEFAULT_GC_STREAM,
-                           default_dataset_sections=DEFAULT_DATASET_SECTIONS)
+                           gc_instruments=gc_instruments, gc_streams=GC_STREAMS,
+                           default_gc_stream=DEFAULT_GC_STREAM, mass_flow_purposes=MASS_FLOW_PURPOSES,
+                           default_dataset_sections=_default_dataset_sections_for_page(gc_instruments))
 
 
 # crucible-api merges nested scientific metadata from 4.3.0 on (PR #566). Before that, files of
@@ -149,6 +161,24 @@ MATERIAL_SPECS = tuple((role, label, f"{role}_sample_mfid") for role, label in S
 def _clean(data: dict, key: str) -> str:
     value = data.get(key)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _gc_instrument_details(instrument: dict) -> dict:
+    """The instrument with its Crucible name and control-file port (other_id); both are ""
+    if Crucible can't be read, so show the id instead of a missing name."""
+    try:
+        found = cruc_client.instruments.get(instrument_mfid=instrument_mfid(instrument["mfid"]),
+                                            include_owner=False) or {}
+    except Exception as e:
+        logger.warning(f"Failed looking up GC instrument {instrument['id']}: {e}")
+        found = {}
+    return {**instrument, "name": str(found.get("instrument_name") or "").strip(),
+            "port": str(found.get("other_id") or "").strip()}
+
+
+def _all_gc_instrument_details() -> list[dict]:
+    with ThreadPoolExecutor(max_workers=len(GC_INSTRUMENTS)) as pool:
+        return list(pool.map(_gc_instrument_details, GC_INSTRUMENTS))
 
 
 def _gc_instrument(data: dict, required: bool) -> tuple[dict | None, str | None]:
@@ -322,19 +352,30 @@ def prepare_preview():
         mf_reused = bool(mf_dsid)
     mf_file = _file_state(mf_dsid, mf_filename, mf_sha256) if mf_reused and mf_filename else None
 
-    try:
-        before, newest = (_calibration_for(data.get("gc_timestamp"), gc_instrument["mfid"], both=True)
-                          if gc_instrument else (None, None))
-        calibration = _calibration_summary(before)
-        # Offered only when the newest calibration is a different, later one than the default.
-        newer_calibration = _calibration_summary(newest if newest and newest is not before else None)
-    except Exception as e:
-        logger.warning(f"Failed looking up the GC calibration: {e}")
-        calibration = newer_calibration = None
+    # The outlet flow rate of the analyzed stream picks the calibration made at the closest flow;
+    # without one the user chooses (calibration_choices).
+    flow_rate = _flow_rate(data.get("flow_rate_sccm"))
+    calibration = newer_calibration = None
+    choices = []
+    if gc_instrument:
+        try:
+            calibrations = _instrument_calibrations(gc_instrument["mfid"])
+            before, newest = _calibration_for(data.get("gc_timestamp"), gc_instrument["mfid"], both=True,
+                                              flow_rate=flow_rate, calibrations=calibrations)
+            calibration = _calibration_summary(before)
+            # Offered only when the newest calibration is a different, later one than the default.
+            newer_calibration = _calibration_summary(newest if newest and newest is not before else None)
+            if flow_rate is None:
+                choices = _calibration_choices(calibrations)
+        except Exception as e:
+            logger.warning(f"Failed looking up the GC calibration: {e}")
+            calibration = newer_calibration = None
 
     return jsonify({
         "calibration": calibration,
         "newer_calibration": newer_calibration,
+        "flow_rate_sccm": flow_rate,
+        "calibration_choices": choices,
         "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused} if (gc_sha256 or known_gc_dsid) else None,
         # One entry per EC file, in the order given; "ec" is the first, for single-file callers.
         "ecs": ecs,
@@ -402,9 +443,15 @@ def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_
 # measurement is "Gas Chromatography", like ordinary runs); measurement "Calibration" is
 # accepted too. Each GC dataset is linked to the calibration in force when it was measured:
 # the newest calibration whose timestamp is at or before the GC dataset's (first injection)
-# timestamp.
+# timestamp. A calibration records the outlet flow it was made at in its scientific metadata
+# (flow_rate_sccm); when the outlet flow of the analyzed stream is known, the calibration with
+# the closest flow rate is used instead (the newest among equally close ones).
 CALIBRATION_LABEL = "Calibration"
 CALIBRATION_METADATA_KEY = "calibration_dataset_mfid"
+
+
+class CalibrationNotFound(LookupError):
+    """The calibration the user chose is not one of the GC instrument's."""
 
 
 def _is_calibration(ds: dict) -> bool:
@@ -415,31 +462,82 @@ def _calibration_time(ds: dict):
     return parse_ts(ds.get("timestamp") or ds.get("creation_time"))
 
 
-def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False, newest: bool = False):
-    """The calibration of that GC instrument in force at gc_timestamp, or None.
+def _flow_rate(value) -> float | None:
+    """A flow rate in sccm from a number or numeric text; None for anything else ("n/a", "", 0, negative)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        return None
+    return rate if math.isfinite(rate) and rate > 0 else None
 
-    both=True returns (in force, newest of the instrument or None) for offering a later one;
-    newest=True returns the instrument's newest calibration, even if after gc_timestamp.
 
-    Calibrations can be uploaded late, so they are ordered by their own timestamp (the
-    calibration time), not by upload order; the API cannot sort by timestamp.
-    """
-    measured = parse_ts(gc_timestamp)
-    if measured == parse_ts(None):
-        return (None, None) if both else None
+def _calibration_flow_rate(ds: dict) -> float | None:
+    return _flow_rate((ds.get("scientific_metadata") or {}).get("flow_rate_sccm"))
+
+
+def _instrument_calibrations(prod_instrument_mfid: str) -> list[dict]:
+    """Every calibration of that GC instrument, with its scientific metadata (the flow rate).
+
+    Listings come back without metadata, so each calibration is fetched. One that cannot be
+    fetched stays in, without a flow rate."""
     inst = instrument_mfid(prod_instrument_mfid)
     found: dict[str, dict] = {}
     for label_field in ("data_type", "measurement"):
         for ds in cruc_client.datasets.list(instrument_mfid=inst, limit=None, **{label_field: CALIBRATION_LABEL}) or []:
             if ds.get("unique_id") and _is_calibration(ds):
                 found[ds["unique_id"]] = ds
-    best = latest = None
-    for ds in found.values():
-        when = _calibration_time(ds)
-        if when <= measured and (best is None or when > _calibration_time(best)):
-            best = ds
-        if latest is None or when > _calibration_time(latest):
-            latest = ds
+    def with_metadata(ds: dict) -> dict:
+        try:
+            return cruc_client.datasets.get(ds["unique_id"], include_metadata=True) or ds
+        except Exception as e:
+            logger.warning(f"Failed reading calibration '{ds['unique_id']}': {e}")
+            return ds
+
+    if not found:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(found))) as pool:
+        return list(pool.map(with_metadata, found.values()))
+
+
+def _best_calibration(calibrations: list[dict], flow_rate: float | None) -> dict | None:
+    """The newest of the calibrations, or with a flow rate the one calibrated closest to it.
+
+    Calibrations without a recorded flow rate only count when none has one."""
+    rated = [ds for ds in calibrations if _calibration_flow_rate(ds) is not None]
+    if flow_rate is None or not rated:
+        return max(calibrations, key=_calibration_time, default=None)
+    return max(rated, key=lambda ds: (-abs(_calibration_flow_rate(ds) - flow_rate), _calibration_time(ds)))
+
+
+def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False, newest: bool = False,
+                     flow_rate: float | None = None, chosen: str | None = None,
+                     calibrations: list[dict] | None = None):
+    """The calibration of that GC instrument in force at gc_timestamp, or None.
+
+    both=True returns (in force, newest of the instrument or None) for offering a later one;
+    newest=True returns the instrument's newest calibration, even if after gc_timestamp.
+    flow_rate (sccm) picks the calibration made at the closest flow rate instead of the newest
+    one, among the same candidates. chosen is the unique_id of a calibration of the
+    instrument the user picked; it wins over everything else (CalibrationNotFound if it is none).
+    calibrations are the instrument's, when already fetched (_instrument_calibrations).
+
+    Calibrations can be uploaded late, so they are ordered by their own timestamp (the
+    calibration time), not by upload order; the API cannot sort by timestamp.
+    """
+    if calibrations is None and (chosen or parse_ts(gc_timestamp) != parse_ts(None)):
+        calibrations = _instrument_calibrations(prod_instrument_mfid)
+    if chosen:
+        for ds in calibrations:
+            if ds["unique_id"] == chosen:
+                return (ds, None) if both else ds
+        raise CalibrationNotFound(f"{chosen} is not a calibration of this GC instrument")
+    measured = parse_ts(gc_timestamp)
+    if measured == parse_ts(None):
+        return (None, None) if both else None
+    best = _best_calibration([ds for ds in calibrations if _calibration_time(ds) <= measured], flow_rate)
+    latest = _best_calibration(calibrations, flow_rate)
     if both:
         return best, latest
     return latest if newest else best
@@ -452,8 +550,14 @@ def _calibration_summary(ds: dict | None) -> dict | None:
         "dataset_mfid": ds["unique_id"],
         "dataset_name": ds.get("dataset_name"),
         "timestamp": ds.get("timestamp") or ds.get("creation_time"),
+        "flow_rate_sccm": _calibration_flow_rate(ds),
         "hub_url": hub_dataset_url(ds["unique_id"]),
     }
+
+
+def _calibration_choices(calibrations: list[dict]) -> list[dict]:
+    """An instrument's calibrations, newest first, for the user to choose from."""
+    return [_calibration_summary(ds) for ds in sorted(calibrations, key=_calibration_time, reverse=True)]
 
 
 def _existing_parent(child_mfids: list[str], project_id: str) -> str | None:
@@ -574,14 +678,20 @@ def confirm_upload():
     except LookupError as e:
         return jsonify({"error": str(e)}), 404
 
-    # The calibration is chosen here from the GC dataset's timestamp, not taken from the browser.
+    # The calibration is looked up here from the GC dataset's timestamp and the outlet flow rate;
+    # the browser only says which of the instrument's calibrations the user chose, if any.
     gc_timestamp = ((gc or {}).get("dataset_fields") or {}).get("timestamp")
     calibration = None
+    no_calibration = bool(data.get("no_calibration"))
     if gc:
         try:
-            # The user can choose the instrument's newest calibration over the one in force at the run.
-            calibration = _calibration_for(gc_timestamp, gc_instrument["mfid"],
-                                           newest=bool(data.get("use_newest_calibration")))
+            # The user can choose the instrument's newest calibration over the one in force at the
+            # run, or (when no outlet flow rate is known) any calibration of the instrument or none.
+            calibration = None if no_calibration else _calibration_for(
+                gc_timestamp, gc_instrument["mfid"], newest=bool(data.get("use_newest_calibration")),
+                flow_rate=_flow_rate(data.get("flow_rate_sccm")), chosen=_clean(data, "calibration_mfid") or None)
+        except CalibrationNotFound as e:
+            return jsonify({"error": str(e)}), 400
         except Exception as e:
             logger.warning(f"Failed looking up the GC calibration: {e}")
         gc_meta = {**(gc.get("scientific_metadata") or {}), GC_STREAM_KEY: gc_stream}
@@ -589,7 +699,9 @@ def confirm_upload():
             gc_meta[GC_INSTRUMENT_KEY] = instrument_mfid(gc_instrument["mfid"])
         except Exception as e:
             return jsonify({"error": f"Could not resolve the GC instrument: {e}"}), 502
-        gc_meta[GC_INSTRUMENT_NAME_KEY] = gc_instrument["name"]
+        gc_instrument = _gc_instrument_details(gc_instrument)
+        if gc_instrument["name"]:
+            gc_meta[GC_INSTRUMENT_NAME_KEY] = gc_instrument["name"]
         if calibration:
             gc_meta[CALIBRATION_METADATA_KEY] = calibration["unique_id"]
         gc = {**gc, "scientific_metadata": gc_meta}
@@ -647,8 +759,8 @@ def confirm_upload():
         except Exception as e:
             calibration_warning = f"Could not link the GC dataset to calibration {calibration['unique_id']}: {e}"
             logger.warning(calibration_warning)
-    elif gc_timestamp:
-        calibration_warning = f"No calibration of {gc_instrument['name']} was found from before this run."
+    elif gc_timestamp and not no_calibration:
+        calibration_warning = f"No calibration of {gc_instrument['name'] or gc_instrument['id']} was found from before this run."
 
     return jsonify({
         "ok": True,
@@ -855,7 +967,10 @@ def set_status():
 # A "default parameters" dataset holds an experiment's usual setup (cell, electrodes, GC, linked
 # samples). Loading one fills the upload's sample slots; the upload records its MFID. Sections map
 # to scientific_metadata[section][field] ("" = top level). "sample" fields hold a sample MFID and
-# name the upload slot they fill. Fields follow the first GC-EC design; scientists will review them.
+# name the upload slot they fill. A field with "entry" sets a choice of the Entry tab (the GC, the
+# mass flow device purposes) instead of an editable parameter: it is not shown in the preview or
+# saved as default_parameters. In a section with "unique", no two fields may hold the same value.
+# Fields follow the first GC-EC design; scientists will review them.
 DEFAULT_DATASET_MEASUREMENT = "GC-EC default parameters"
 _ELECTRODE_TYPES = ["GDE", "thin film", "patterned film", "nanoparticle", "foil", "mesh", "RDE", "RRDE",
                     "pellet", "single crystal", "MEA", "flow field plate"]
@@ -903,9 +1018,20 @@ DEFAULT_DATASET_SECTIONS = [
          "placeholder": "e.g. 0.197", "requires": _THREE_ELECTRODE},
     ]},
     {"key": "GC", "label": "GC Setup", "fields": [
+        {"key": "instrument", "label": "GC Instrument", "type": "select", "entry": True,
+         "options": [i["id"] for i in GC_INSTRUMENTS], "option_labels": {}},
+        {"key": "stream", "label": "Stream Analyzed by the GC", "type": "select", "entry": True,
+         "options": list(GC_STREAMS)},
         {"key": "carrier_gas_1", "label": "Carrier Gas 1", "type": "select", "options": ["Ar", "N2", "He"]},
         {"key": "carrier_gas_2", "label": "Carrier Gas 2", "type": "select", "options": ["n/a", "Ar", "N2", "He"]},
         {"key": "sample_loop_volume_uL", "label": "Sample Loop Volume (µL)", "type": "text", "placeholder": "e.g. 1000"},
+    ]},
+    # The mass flow device (its ID in the mass flow file) serving each purpose; a device has one
+    # purpose. The page lists the devices and lets the user pick each one's purpose ("layout"), but
+    # the dataset stores purpose -> device.
+    {"key": "mass_flow", "label": "Mass Flow Devices", "unique": True, "layout": "devices", "fields": [
+        {"key": role, "label": f"{label} Device", "type": "text", "entry": True}
+        for role, label in MASS_FLOW_PURPOSES
     ]},
     {"key": "membrane", "label": "Membrane", "fields": [
         {"key": "sample_mfid", "label": "Membrane MFID", "type": "sample", "slot": "membrane"},
@@ -914,6 +1040,16 @@ DEFAULT_DATASET_SECTIONS = [
     {"key": "cathode", "label": "Cathode", "fields": _electrode_fields("cathode", "catholyte")},
 ]
 _MAX_TEXT = 2000
+
+
+def _default_dataset_sections_for_page(instruments: list[dict]) -> list[dict]:
+    """The sections with the GC instrument names Crucible gives (the id where it has none)."""
+    sections = copy.deepcopy(DEFAULT_DATASET_SECTIONS)
+    labels = {i["id"]: i["name"] or i["id"] for i in instruments}
+    for field in (f for section in sections for f in section["fields"]):
+        if "option_labels" in field:
+            field["option_labels"] = labels
+    return sections
 
 
 def _current_default_layout(metadata: dict) -> dict:
@@ -956,7 +1092,8 @@ def _default_dataset_slots(metadata: dict) -> dict:
 
 
 def _default_dataset_parameters(metadata: dict) -> dict:
-    """The non-sample values of a default-parameters dataset, shaped like its metadata."""
+    """The editable values of a default-parameters dataset (neither samples nor Entry tab choices),
+    shaped like its metadata."""
     metadata = _current_default_layout(metadata)
     params = {}
     for section in DEFAULT_DATASET_SECTIONS:
@@ -964,13 +1101,33 @@ def _default_dataset_parameters(metadata: dict) -> dict:
         if not isinstance(values, dict):
             continue
         found = {f["key"]: values[f["key"]].strip() for f in section["fields"]
-                 if f["type"] != "sample" and isinstance(values.get(f["key"]), str) and values[f["key"]].strip()}
+                 if f["type"] != "sample" and not f.get("entry")
+                 and isinstance(values.get(f["key"]), str) and values[f["key"]].strip()}
         if section["key"]:
             if found:
                 params[section["key"]] = found
         else:
             params.update(found)
     return params
+
+
+def _default_dataset_values(metadata: dict) -> dict:
+    """Every field value of a default-parameters dataset, samples included, shaped like the form's
+    {section: {field: value}}, for loading the dataset back into the Default Dataset tab."""
+    metadata = _current_default_layout(metadata)
+    values = {}
+    for section in DEFAULT_DATASET_SECTIONS:
+        given = metadata.get(section["key"]) if section["key"] else metadata
+        if not isinstance(given, dict):
+            continue
+        found = {f["key"]: given[f["key"]].strip() for f in section["fields"]
+                 if isinstance(given.get(f["key"]), str) and given[f["key"]].strip()}
+        if section["key"]:
+            if found:
+                values[section["key"]] = found
+        else:
+            values.update(found)
+    return values
 
 
 def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, list[str], str | None]:
@@ -1004,12 +1161,43 @@ def _default_dataset_metadata(raw: dict, project_id: str) -> tuple[dict | None, 
                     return None, [], f"{label}: {e}"
                 samples.append(value)
             values[field["key"]] = value[:_MAX_TEXT]
+        if section.get("unique"):
+            held = [values[f["key"]] for f in section["fields"] if f.get("entry") and f["key"] in values]
+            repeated = sorted({v for v in held if held.count(v) > 1})
+            if repeated:
+                return None, [], f"{section['label']}: {', '.join(repeated)} given more than once"
         if section["key"]:
             if values:
                 metadata[section["key"]] = values
         else:
             metadata.update(values)
     return metadata, list(dict.fromkeys(samples)), None
+
+
+@b30_gc_ec_bp.route("/api/check-gc-instrument", methods=["POST"])
+def check_gc_instrument():
+    """Compare the channel 1 port of a GC control file with the other ID of the selected GC.
+
+    Advisory only: any lookup problem answers "unknown" rather than an error."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    selected, problem = _gc_instrument(data, required=True)
+    port = _clean(data, "port")
+    if problem or not port:
+        return jsonify({"error": problem or "port is required"}), 400
+    selected = _gc_instrument_details(selected)
+    expected = selected["port"]
+    if not expected:
+        return jsonify({"status": "unknown", "port": port})
+    if expected == port:
+        return jsonify({"status": "match", "port": port})
+    return jsonify({
+        "status": "mismatch", "port": port, "expected_port": expected,
+        "instrument_name": selected["name"] or selected["id"],
+        "suggested": [d["name"] or d["id"] for d in _all_gc_instrument_details() if d["port"] == port],
+    })
 
 
 @b30_gc_ec_bp.route("/api/default-datasets", methods=["POST"])
@@ -1051,6 +1239,22 @@ def create_default_dataset():
     return jsonify({"dataset_mfid": dsid, "dataset_name": name, "hub_url": hub_dataset_url(dsid)}), 201
 
 
+def _own_default_dataset(dsid: str, user: dict):
+    """The default-parameters dataset of the selected project, or (None, error response)."""
+    if not is_mfid(dsid):
+        return None, (jsonify({"error": "A valid dataset MFID is required"}), 400)
+    try:
+        ds = cruc_client.datasets.get(dsid, include_metadata=True)
+    except Exception:
+        return None, (jsonify({"error": f"Dataset '{dsid}' was not found"}), 404)
+    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
+    if ds_proj != user["selected_project"]:
+        return None, (jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403)
+    if ds.get("measurement") != DEFAULT_DATASET_MEASUREMENT:
+        return None, (jsonify({"error": f"Dataset '{dsid}' is not a GC-EC default-parameters dataset"}), 400)
+    return ds, None
+
+
 @b30_gc_ec_bp.route("/api/default-dataset", methods=["POST"])
 def lookup_default_dataset():
     """A default-parameters dataset of the selected project, and the sample slots it fills."""
@@ -1058,24 +1262,58 @@ def lookup_default_dataset():
     if err:
         return err
     dsid = _clean(request.get_json(silent=True) or {}, "dataset_mfid")
-    if not is_mfid(dsid):
-        return jsonify({"error": "A valid dataset MFID is required"}), 400
-    try:
-        ds = cruc_client.datasets.get(dsid, include_metadata=True)
-    except Exception:
-        return jsonify({"error": f"Dataset '{dsid}' was not found"}), 404
-    ds_proj = ds.get("project_id") or (ds.get("project") or {}).get("project_id")
-    if ds_proj != user["selected_project"]:
-        return jsonify({"error": f"Dataset '{dsid}' belongs to project '{ds_proj}', not '{user['selected_project']}'"}), 403
-    if ds.get("measurement") != DEFAULT_DATASET_MEASUREMENT:
-        return jsonify({"error": f"Dataset '{dsid}' is not a GC-EC default-parameters dataset"}), 400
+    ds, err = _own_default_dataset(dsid, user)
+    if err:
+        return err
     metadata = ds.get("scientific_metadata") or {}
     return jsonify({
         "dataset_mfid": dsid,
         "dataset_name": ds.get("dataset_name", ""),
         "slots": _default_dataset_slots(metadata),
         "parameters": _default_dataset_parameters(metadata),
+        "values": _default_dataset_values(metadata),
     }), 200
+
+
+@b30_gc_ec_bp.route("/api/default-datasets/<dsid>", methods=["PUT"])
+def update_default_dataset(dsid):
+    """Overwrite a default-parameters dataset of the selected project with the form's values."""
+    user, err = require_logged_in_user()
+    if err:
+        return err
+    ds, err = _own_default_dataset(dsid, user)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    name = _clean(data, "dataset_name")
+    if not name:
+        return jsonify({"error": "dataset_name is required"}), 400
+    metadata, samples, problem = _default_dataset_metadata(data.get("scientific_metadata") or {}, user["selected_project"])
+    if problem:
+        return jsonify({"error": problem}), 400
+    previous = set(_default_dataset_slots(ds.get("scientific_metadata") or {}).values())
+    try:
+        if name != ds.get("dataset_name"):
+            cruc_client.datasets.update(dsid, dataset_name=name)
+        # Replaces the whole metadata, so a field cleared in the form is removed, not kept.
+        cruc_client.datasets.update_scientific_metadata(dsid, metadata, overwrite=True)
+    except Exception as e:
+        return jsonify({"error": f"Failed updating the default-parameters dataset: {e}"}), 500
+    failed = []
+    for sample_id in samples:
+        if sample_id in previous:
+            continue
+        try:
+            cruc_client.datasets.link_sample(dataset_mfid=dsid, sample_mfid=sample_id)
+        except Exception as e:
+            failed.append(f"{sample_id}: {e}")
+    if failed:
+        return jsonify({"error": f"Dataset {dsid} was updated, but linking these samples failed: {'; '.join(failed)}",
+                        "dataset_mfid": dsid}), 500
+    # Unlinking needs admin rights, so samples no longer named stay linked.
+    still_linked = sorted(previous - set(samples))
+    return jsonify({"dataset_mfid": dsid, "dataset_name": name, "hub_url": hub_dataset_url(dsid),
+                    "still_linked_samples": still_linked}), 200
 
 
 @b30_gc_ec_bp.route("/api/ingestion-status", methods=["GET"])

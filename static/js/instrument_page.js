@@ -324,13 +324,27 @@ function renderRecentDatasets(rows) {
     if (!tbody) return;
     const cols = INSTRUMENT_PAGE.logbookCols;
     if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="${cols.length}">No datasets found.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${cols.length + 1}">No datasets found.</td></tr>`;
         return;
     }
     tbody.innerHTML = rows.map((r, i) =>
         `<tr style="background:${i % 2 === 0 ? '#ffffff' : '#f2f2f2'}">`
+        + `<td><button type="button" class="btn" data-row="${i}">Load</button></td>`
         + cols.map(c => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')
         + '</tr>').join('');
+    tbody.querySelectorAll('button[data-row]').forEach(button => {
+        button.addEventListener('click', () => loadRunIntoForm(rows[Number(button.dataset.row)]));
+    });
+}
+
+// Starts a new, unsaved entry from a logbook row's saved settings. The sample is left as it is.
+function loadRunIntoForm(row) {
+    INSTRUMENT_PAGE.resetForm();
+    const skipped = fillFormFields('[data-key]', row._form || {});
+    switchTab('tab-entry');
+    showAlert(skipped.length ? 'error' : 'success', skipped.length
+        ? `Loaded the ${row.Date} entry, but these could not be filled in: ${skipped.join(', ')}`
+        : `Loaded settings from the ${row.Date} entry`);
 }
 
 async function exportRecentDatasets() {

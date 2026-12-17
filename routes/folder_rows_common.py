@@ -70,6 +70,7 @@ class FolderRowsPage:
     logbook_cols: list[str]
     dataset_to_row: Callable[[dict], dict]
     is_child: Callable[[dict], bool] = is_ingestor_child
+    logbook_all_projects: bool = False       # list the instrument's datasets from every project
 
     @property
     def csv_filename(self) -> str:
@@ -315,6 +316,8 @@ def register_folder_rows_routes(bp, page: FolderRowsPage) -> None:
         # instrument_mfid() is resolved per request, never at import: with a slug override it
         # calls the API, which would fail before the client is signed in at startup.
         instrument = instrument_mfid(page.instrument_mfid)
+        if page.logbook_all_projects:
+            project_id = None
 
         def build_row(details: dict) -> dict:
             row = page.dataset_to_row(details)

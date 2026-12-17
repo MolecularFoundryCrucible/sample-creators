@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   gcSetDatasetName,
+  parseGcControlPort,
   pathBasename,
   planGcSets,
   readControlFileLogNames,
@@ -10,7 +11,7 @@ import type { GcFileInput } from "./gc_sets"
 
 // Trimmed from real SRI PeakSimple exports: UTF-8 BOM, \r\r\n line endings, and the
 // control-file path printed as a header field after the date and time.
-const CON_PATH = '"C:\\Users\\MEG_biologic\\Desktop\\Vapor_PEC_Raw_data\\SRI_GC\\20260924_ControlFile_Tobi.CON"'
+const CON_PATH = '"C:\\GC\\Data\\SRI_GC\\20260924_ControlFile_Tobi.CON"'
 const fidLine = (run: string) =>
   `${run}.CHR\t1/27/2026\t17:37:03\t${CON_PATH}\t"CO"\t0.860\t0.000\t0.0000\t0.000\t0.0000\t""\t"CH4"\t0.860\t1.550\t16.8290\t4.623\t243.3103\t""`
 const tcdLine = (run: string) =>
@@ -24,7 +25,7 @@ const legacyFidLine = (run: string) =>
 const conText = (fidLog: string, tcdLog: string) =>
   [
     "\uFEFF<TYPE>=CONTROL",
-    "<DATA FILE PATH>=c:\\Users\\MEG_biologic\\Desktop\\TestLog",
+    "<DATA FILE PATH>=c:\\GC\\Data\\TestLog",
     "<CHANNEL 1 FILE>=20260127_09_Cal_FID07.CHR",
     `<CHANNEL 1 POSTRUN LOG FILENAME>=${fidLog}`,
     "<CHANNEL 2 FILE>=20260127_09_Cal_TCD07.CHR",
@@ -48,11 +49,12 @@ describe("readGcLogReferences", () => {
     const refs = readGcLogReferences(logText([fidLine("20260127_09_Cal_FID07"), fidLine("20260127_09_Cal_FID08")]))
     expect(refs.runs).toEqual(["20260127_09_Cal_FID07", "20260127_09_Cal_FID08"])
     expect(refs.controlFiles).toEqual(["20260924_ControlFile_Tobi.CON"])
+    expect(refs.controlPaths).toEqual([CON_PATH.slice(1, -1)])
   })
 
   it("reads runs from logs without a control-file column", () => {
     const refs = readGcLogReferences(logText([legacyFidLine("20260717_01_Flush_FID01")]))
-    expect(refs).toEqual({ runs: ["20260717_01_Flush_FID01"], controlFiles: [] })
+    expect(refs).toEqual({ runs: ["20260717_01_Flush_FID01"], controlFiles: [], controlPaths: [] })
   })
 
   it("skips lines that do not start with a run name", () => {
@@ -133,7 +135,11 @@ describe("planGcSets", () => {
     ])
     expect(plan.sets[0].controlFiles).toEqual([])
     expect(plan.sets[0].missingControlFiles).toEqual(["20260924_ControlFile_Tobi.CON"])
-    expect(plan.sets[0].warnings).toContain("control file not in folder: 20260924_ControlFile_Tobi.CON")
+    expect(plan.sets[0].warnings).toEqual([
+      "control file not found: C:\\GC\\Data\\SRI_GC\\20260924_ControlFile_Tobi.CON"
+        + " (select a folder that contains it)",
+      "2 of 2 chromatogram (.ASC) files are missing",
+    ])
   })
 
   it("orders several sets by name and lets them share one control file", async () => {
@@ -223,7 +229,18 @@ describe("planGcSets", () => {
       input("c/20260924_ControlFile_Tobi.CON", conText("x", "y")),
     ])
     expect(plan.sets[0].controlFiles).toEqual([])
-    expect(plan.sets[0].warnings).toContain("several folders contain 20260924_ControlFile_Tobi.CON; put it next to the logs")
+    expect(plan.sets[0].warnings[0]).toContain("several folders contain 20260924_ControlFile_Tobi.CON")
+  })
+
+  it("picks the control file whose folder matches the path saved in the logs", async () => {
+    const plan = await planGcSets([
+      input("data/a/s_FID.LOG", logText([fidLine("s_FID01")])),
+      input("data/a/s_TCD.LOG", logText([tcdLine("s_TCD01")])),
+      input("data/old/20260924_ControlFile_Tobi.CON", conText("x", "y")),
+      input("data/SRI_GC/20260924_ControlFile_Tobi.CON", conText("x", "y")),
+    ])
+    expect(plan.sets[0].controlFiles.map((c) => c.relativePath)).toEqual(["data/SRI_GC/20260924_ControlFile_Tobi.CON"])
+    expect(plan.sets[0].missingControlFiles).toEqual([])
   })
 
   it("warns about two sets with the same name", async () => {
@@ -237,5 +254,17 @@ describe("planGcSets", () => {
     for (const set of plan.sets) {
       expect(set.warnings).toContain("another set in this selection is also named run; rename one in the preview")
     }
+  })
+})
+
+describe("parseGcControlPort", () => {
+  it("reads the channel 1 port, tolerating spacing, case and line endings", () => {
+    expect(parseGcControlPort("<CHANNEL 2 PORT>=1111\r\n<CHANNEL 1 PORT>=5457\r\n")).toBe("5457")
+    expect(parseGcControlPort("  <channel  1  port> = 5865 \n")).toBe("5865")
+  })
+
+  it("is empty when the control file has no channel 1 port", () => {
+    expect(parseGcControlPort("<CHANNEL 2 PORT>=1111\n<CHANNEL 1 POSTRUN LOG FILENAME>=a.log")).toBe("")
+    expect(parseGcControlPort("")).toBe("")
   })
 })

@@ -44,6 +44,12 @@ class XpsPageTests(unittest.TestCase):
         self.assertIn("js/b30_xps.js", html)
         self.assertIn("CRUCIBLE_HUB_URL", html)
 
+    def test_logbook_lists_the_instrument_across_projects(self):
+        with patch("routes.instrument_page.cruc_client.datasets.list", return_value=[]) as listing:
+            r = self.client.get("/b30-xps/api/recent-datasets")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertNotIn("project_id", listing.call_args.kwargs)
+
     def test_dataset_upload_creates_dataset_with_typed_fields_and_links_sample(self):
         with patch("routes.shared.cruc_client.datasets.create", return_value={"dataset_mfid": DATASET}) as create, \
              patch("routes.shared.cruc_client.datasets.link_sample") as link_sample:

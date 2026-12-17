@@ -57,7 +57,7 @@ TARGET_MATERIAL_OPTIONS = [
     "", "Ag", "Al", "Al2O3", "Au", "Bi2O3", "BVO", "C", "Co", "Co3O4", "Cr", "Cu",
     "CuAlO2", "Fe", "Ga2O3", "Gd", "Ge", "In", "Ir", "ITO", "Mn", "Nb", "Ni",
     "Ni75Mo25", "Ni85Mo15", "Pd", "Pt", "Ru", "Sb", "SiO2", "Sn", "SnO2",
-    "SrTiO3", "Ta", "Ta2O5", "Ti", "V", "W", "Zn", "Zr", "Other"
+    "SrTiO3", "Ta", "Ta2O5", "Ti", "TiO2", "V", "W", "Zn", "Zr", "Other"
 ]
 
 POWER_SOURCE_OPTIONS = [
@@ -107,7 +107,6 @@ SPUTTER_TOOLS = {
         "card_description": "Look up or create samples by barcode and upload AJA sputtering deposition parameters to Crucible.",
         "instrument_mfid": "0tfn1vtxesrdn000waaft9ntrg",  # b30 - aja sputter tool (prod MFID)
         "calibration_sample_id": "0tgfny1b35rwd000x35nr7a9d8",
-        "logbook_load": True,  # "Load" button that copies a logbook run into the entry form
         "printer_name": "crucible-printer/b30-113",
         "dataset_type": "Sputtering Parameters",
         "measurement": "Sputtering",

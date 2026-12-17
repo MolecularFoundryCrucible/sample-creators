@@ -92,7 +92,7 @@ window.onEcSampleCreated = (typeKey, sample) => {
 
 // ========== Default parameters ==========
 
-let gcDefaultParameters = null; // { dataset_mfid, dataset_name, parameters } once loaded
+let gcDefaultParameters = null; // { dataset_mfid, dataset_name, parameters, massFlowRoles } once loaded
 
 function gcDefaultParametersChanged() {
     gcDefaultParameters = null;
@@ -112,7 +112,10 @@ async function gcLoadDefaultParameters() {
     status.textContent = 'Loading…';
     try {
         const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
-        gcDefaultParameters = { dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name, parameters: res.parameters || {} };
+        gcDefaultParameters = {
+            dataset_mfid: res.dataset_mfid, dataset_name: res.dataset_name, parameters: res.parameters || {},
+            massFlowRoles: (res.values || {}).mass_flow || {},
+        };
         const filled = [];
         for (const [role, sampleMfid] of Object.entries(res.slots || {})) {
             const slot = document.getElementById(`gc-${role}-mfid`);
@@ -121,10 +124,27 @@ async function gcLoadDefaultParameters() {
             filled.push(role.replace('_', ' '));
             gcLookupMaterial(role);
         }
+        // The stream always has a value, so the dataset's replaces it; the GC only fills an empty choice.
+        const gcChoice = (res.values || {}).GC || {};
+        if (gcChoice.stream && setSelectValue('gc-stream', gcChoice.stream)) filled.push('GC stream');
+        if (gcChoice.instrument && !document.getElementById('gc-instrument').value
+            && setSelectValue('gc-instrument', gcChoice.instrument)) {
+            filled.push('GC instrument');
+            gcCheckInstrumentPort();
+        }
+        if (applyDefaultMassFlowRoles()) filled.push('mass flow purposes');
         status.textContent = `✓ ${res.dataset_name}` + (filled.length ? ` (filled: ${filled.join(', ')})` : '');
     } catch (e) {
         status.textContent = `Load failed: ${e.message}`;
     }
+}
+
+// Selects the option with this value, if the select has one; returns whether it did.
+function setSelectValue(id, value) {
+    const select = document.getElementById(id);
+    if (!select || !Array.from(select.options).some(o => o.value === value)) return false;
+    select.value = value;
+    return true;
 }
 
 // ========== Default Dataset tab ==========
@@ -146,6 +166,26 @@ function ddUpdateVisibility() {
         const control = document.querySelector(
             `#default-dataset-form .dd-field[data-section="${wrapper.dataset.requiresSection}"][data-key="${wrapper.dataset.requiresField}"]`);
         wrapper.classList.toggle('hidden', !control || control.value !== wrapper.dataset.requiresValue);
+    }
+}
+
+// A purpose is served by one device: choosing it on one row frees it on the others. Any number of
+// devices can have no purpose.
+function ddPurposeChanged(changed) {
+    if (!changed.value) return;
+    for (const select of document.querySelectorAll('#default-dataset-form .dd-purpose')) {
+        if (select !== changed && select.value === changed.value) select.value = '';
+    }
+}
+
+// Lists the devices of a loaded dataset (purpose -> device) in the device rows, in purpose order.
+function ddShowMassFlowRoles(roles) {
+    const rows = Array.from(document.querySelectorAll('#default-dataset-form .dd-device'));
+    for (const [role] of MASS_FLOW_PURPOSES) {
+        if (!roles[role] || !rows.length) continue;
+        const row = rows.shift();
+        row.value = roles[role];
+        row.closest('.input-row').querySelector('.dd-purpose').value = role;
     }
 }
 
@@ -174,6 +214,84 @@ async function ddLookupSample(fieldId) {
 
 // The default-parameters dataset created last, for the Print Created Barcode button.
 let ddCreated = null;
+// The existing dataset loaded into the form (Overwrite saves back to it); { mfid, name } or null.
+let ddLoaded = null;
+
+function ddField(section, key) {
+    return document.querySelector(`#default-dataset-form .dd-field[data-section="${section}"][data-key="${key}"]`);
+}
+
+function ddResetForm() {
+    document.getElementById('default-dataset-form').reset();
+    ddUpdateVisibility();
+    document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
+}
+
+function ddShowLoaded(loaded) {
+    ddLoaded = loaded;
+    document.getElementById('dd-loaded').textContent = loaded ? `Editing ${loaded.name} (${loaded.mfid})` : '';
+    document.getElementById('dd-clear').style.display = loaded ? '' : 'none';
+    const overwrite = document.getElementById('dd-overwrite');
+    overwrite.style.display = loaded ? '' : 'none';
+    overwrite.textContent = loaded ? `Overwrite ${loaded.name}` : 'Overwrite Loaded Dataset';
+    document.getElementById('dd-create').textContent = loaded ? 'Save as New Dataset' : 'Create Default Parameters Dataset';
+}
+
+// Scan an existing default-parameters dataset into the form to edit it.
+async function ddLoadDataset() {
+    const input = document.getElementById('dd-load-mfid');
+    const mfid = input.value.trim();
+    if (!mfid) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
+    }
+    const status = document.getElementById('dd-loaded');
+    status.textContent = 'Loading…';
+    try {
+        const res = await api('/b30-gc-ec/api/default-dataset', 'POST', { dataset_mfid: mfid });
+        ddResetForm();
+        document.getElementById('dd-dataset-name').value = res.dataset_name;
+        for (const [section, fields] of Object.entries(res.values || {})) {
+            for (const [key, value] of Object.entries(fields)) {
+                const control = ddField(section, key);
+                if (control) control.value = value;
+            }
+        }
+        ddShowMassFlowRoles((res.values || {}).mass_flow || {});
+        ddUpdateVisibility();
+        for (const control of document.querySelectorAll('#default-dataset-form input.dd-field[oninput^="ddSampleChanged"]')) {
+            if (control.value) ddLookupSample(control.id);
+        }
+        input.value = '';
+        resetCreatedDefaultDataset();
+        ddShowLoaded({ mfid: res.dataset_mfid, name: res.dataset_name });
+    } catch (e) {
+        status.textContent = `Load failed: ${e.message}`;
+    }
+}
+
+function ddClearLoaded() {
+    ddShowLoaded(null);
+    ddResetForm();
+}
+
+function ddFormMetadata() {
+    const metadata = {};
+    for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
+        const value = field.value.trim();
+        if (!value || field.closest('[data-requires-field]')?.classList.contains('hidden')) continue;
+        const section = field.dataset.section;
+        const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
+        target[field.dataset.key] = value;
+    }
+    for (const row of document.querySelectorAll('#default-dataset-form .dd-device')) {
+        const device = row.value.trim();
+        const purpose = row.closest('.input-row').querySelector('.dd-purpose').value;
+        if (device && purpose) metadata.mass_flow = { ...metadata.mass_flow, [purpose]: device };
+    }
+    return metadata;
+}
 
 function resetCreatedDefaultDataset() {
     ddCreated = null;
@@ -191,20 +309,29 @@ async function createDefaultDataset(event) {
         showAlert('warning', 'Please login and select a project first.');
         return;
     }
-    const metadata = {};
-    for (const field of document.querySelectorAll('#default-dataset-form .dd-field')) {
-        const value = field.value.trim();
-        if (!value || field.closest('[data-requires-field]')?.classList.contains('hidden')) continue;
-        const section = field.dataset.section;
-        const target = section ? (metadata[section] = metadata[section] || {}) : metadata;
-        target[field.dataset.key] = value;
+    await saveDefaultDataset('/b30-gc-ec/api/default-datasets', 'POST', 'Created');
+}
+
+// The loaded dataset is replaced, so the user confirms it first.
+async function overwriteDefaultDataset() {
+    if (!ddLoaded) return;
+    if (!currentUserState?.selected_project) {
+        showAlert('warning', 'Please login and select a project first.');
+        return;
     }
-    const button = document.getElementById('dd-create');
-    button.disabled = true;
+    if (!confirm(`Overwrite ${ddLoaded.name} (${ddLoaded.mfid}) with the values in the form?\n\n`
+        + 'Fields left empty are removed from it. Samples you removed from the form stay linked to it, as unlinking needs an admin. '
+        + 'To have all sample-dataset links match the form, or to keep the original as it is, cancel and use "Save as New Dataset".')) return;
+    await saveDefaultDataset(`/b30-gc-ec/api/default-datasets/${encodeURIComponent(ddLoaded.mfid)}`, 'PUT', 'Updated');
+}
+
+async function saveDefaultDataset(url, method, verb) {
+    const buttons = document.querySelectorAll('#dd-create, #dd-overwrite');
+    buttons.forEach(b => { b.disabled = true; });
     try {
-        const res = await api('/b30-gc-ec/api/default-datasets', 'POST', {
+        const res = await api(url, method, {
             dataset_name: document.getElementById('dd-dataset-name').value.trim(),
-            scientific_metadata: metadata,
+            scientific_metadata: ddFormMetadata(),
         });
         document.getElementById('dd-created-name').textContent = res.dataset_name;
         document.getElementById('dd-created-id').innerHTML = `Dataset MFID: ${escapeHtml(res.dataset_mfid)} · `
@@ -212,14 +339,17 @@ async function createDefaultDataset(event) {
         document.getElementById('dd-created').classList.remove('hidden');
         ddCreated = { mfid: res.dataset_mfid, name: res.dataset_name };
         document.getElementById('dd-print').disabled = false;
-        document.getElementById('default-dataset-form').reset();
-        ddUpdateVisibility();
-        document.querySelectorAll('#default-dataset-form [id$="-name"].field-text').forEach(el => { el.textContent = 'Not looked up'; });
-        showAlert('success', `Created default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
+        ddShowLoaded(null);
+        ddResetForm();
+        showAlert('success', `${verb} default parameters dataset ${res.dataset_name} (${res.dataset_mfid})`);
+        if (res.still_linked_samples?.length) {
+            showAlert('warning', `These samples are no longer named but are still linked to the dataset, as unlinking needs an admin: ${res.still_linked_samples.join(', ')}. `
+                + 'To have the sample links match the form exactly, save it as a new dataset instead.');
+        }
     } catch (e) {
         showAlert('error', e.message);
     } finally {
-        button.disabled = false;
+        buttons.forEach(b => { b.disabled = false; });
     }
 }
 
@@ -243,15 +373,6 @@ const GC_INGESTORS = {
 // Flag on each EC dataset: the run is to be paired with the GC data (the server's GC_COUPLED_KEY).
 const GC_COUPLED_KEY = 'gc_coupled';
 const GC_COUPLED_KEYWORD = 'gc-coupled';
-
-// Electrode ports a mass flow controller can be assigned to (all optional): role -> label.
-// Roles are stored as mass_flow_roles (role -> controller id) on the mass flow dataset.
-const MASS_FLOW_ROLES = [
-    ['anode_inlet', 'Anode inlet'],
-    ['anode_outlet', 'Anode outlet'],
-    ['cathode_inlet', 'Cathode inlet'],
-    ['cathode_outlet', 'Cathode outlet'],
-];
 
 let gcPlan = null;
 let gcSetIndex = 0;
@@ -285,6 +406,7 @@ async function gcFolderSelected(fileList) {
     gcSetStatus.clear();
     gcFileSha.clear();
     gcStatusState = 'idle';
+    gcCheckInstrumentPort();
     const planEl = document.getElementById('gc-set-plan');
     if (!files.length) {
         planEl.classList.add('hidden');
@@ -307,7 +429,36 @@ async function gcFolderSelected(fileList) {
     }
     renderGcPlan();
     renderMptFolderPicks();
+    gcCheckInstrumentPort();
     await checkSetStatus(gcPlan.sets, { autoSelect: true });
+}
+
+// Warns when the channel 1 port of the current set's control file is not the one Crucible
+// records for the selected GC instrument. Never changes the selection.
+let gcPortCheckToken = 0;
+
+async function gcCheckInstrumentPort() {
+    const token = ++gcPortCheckToken;
+    const warning = document.getElementById('gc-instrument-warning');
+    warning.classList.add('hidden');
+    const instrument = document.getElementById('gc-instrument').value;
+    const set = gcCurrentSet();
+    if (!instrument || !set || !set.controlFiles.length) return;
+    try {
+        let port = '';
+        for (const control of set.controlFiles) {
+            port = window.InstrumentParsers.parseGcControlPort(await control.text());
+            if (port) break;
+        }
+        if (!port) return;
+        const res = await api('/b30-gc-ec/api/check-gc-instrument', 'POST', { gc_instrument: instrument, port });
+        if (token !== gcPortCheckToken || res.status !== 'mismatch') return;
+        const others = res.suggested.length ? ` That port belongs to ${res.suggested.join(', ')}.` : '';
+        warning.textContent = `The control file uses port ${res.port}, but ${res.instrument_name} is recorded with port ${res.expected_port}.${others} Check that the right GC is selected.`;
+        warning.classList.remove('hidden');
+    } catch (e) {
+        // The check is advisory; a failed lookup is not worth interrupting the upload for.
+    }
 }
 
 async function gcSha256(file) {
@@ -398,6 +549,7 @@ function gcSelectSet(index) {
     if (gcUploadRunning || !gcPlan || index < 0 || index >= gcPlan.sets.length) return;
     gcSetIndex = index;
     renderGcPlan();
+    gcCheckInstrumentPort();
 }
 
 function gcStatusLabel(set) {
@@ -621,27 +773,45 @@ function massFlowControllers() {
     return gcMassFlow?.packet.scientific_metadata.mass_flow_preview?.controllers || {};
 }
 
-// One row per controller found in the file, with an optional port assignment.
+// One row per mass flow device (controller or meter) found in the file, with an optional purpose.
 function renderMassFlowMapping() {
     const el = document.getElementById('gc-mf-mapping');
     const num = (value, unit) => (value === null || value === undefined ? 'n/a' : `${value} ${unit}`);
-    const options = '<option value="">Not assigned</option>' +
-        MASS_FLOW_ROLES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
+    const options = '<option value="">No purpose</option>' +
+        MASS_FLOW_PURPOSES.map(([role, label]) => `<option value="${role}">${label}</option>`).join('');
     const rows = Object.entries(massFlowControllers()).map(([id, c]) => `
         <tr>
-            <td>Controller ${escapeHtml(id)}</td>
+            <td>Mass flow device ${escapeHtml(id)}</td>
             <td>${escapeHtml(c.gas || 'n/a')}</td>
             <td>${escapeHtml(num(c.mean_flow_sccm, 'sccm'))}</td>
             <td>${escapeHtml(num(c.mean_setpoint_sccm, 'sccm'))}</td>
             <td><select class="gc-mf-role" data-controller="${escapeHtml(id)}" onchange="massFlowRoleChanged(this)">${options}</select></td>
         </tr>`).join('');
     el.innerHTML = `<table class="preview-table" style="width:100%;">
-        <thead><tr><th>Controller</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Assign to (optional)</th></tr></thead>
+        <thead><tr><th>Mass flow device</th><th>Gas</th><th>Mean flow</th><th>Mean setpoint</th><th>Purpose (optional)</th></tr></thead>
         <tbody>${rows}</tbody></table>`;
     el.classList.remove('hidden');
+    applyDefaultMassFlowRoles();
 }
 
-// A port serves one controller: choosing it on one row frees it on the others.
+// Gives the devices of the mass flow file the purposes the loaded default parameters name, like the
+// sample slots only where neither the device nor the purpose is chosen yet. Returns how many it set.
+function applyDefaultMassFlowRoles() {
+    const selects = Array.from(document.querySelectorAll('.gc-mf-role'));
+    let applied = 0;
+    const devices = gcDefaultParameters?.massFlowRoles || {};
+    for (const [role] of MASS_FLOW_PURPOSES) {
+        const device = devices[role];
+        if (!device) continue;
+        const select = selects.find(s => s.dataset.controller === device);
+        if (!select || select.value || selects.some(s => s.value === role)) continue;
+        select.value = role;
+        applied++;
+    }
+    return applied;
+}
+
+// A purpose is served by one device: choosing it on one row frees it on the others.
 function massFlowRoleChanged(changed) {
     if (!changed.value) return;
     for (const select of document.querySelectorAll('.gc-mf-role')) {
@@ -649,7 +819,7 @@ function massFlowRoleChanged(changed) {
     }
 }
 
-// role -> controller id for the assigned controllers.
+// role -> device id for the assigned devices.
 function readMassFlowRoles() {
     const roles = {};
     for (const select of document.querySelectorAll('.gc-mf-role')) {
@@ -795,6 +965,7 @@ async function startPreviewAndUpload() {
             if (Object.keys(roles).length) mfPacket.scientific_metadata[parsers.MASS_FLOW_ROLES_KEY] = roles;
         }
 
+        const flow = set ? gcOutletFlowRate(gcStream) : null;
         const prepareRes = await api('/b30-gc-ec/api/prepare-preview', 'POST', {
             // A set found by the status check updates its existing GC dataset.
             gc_dsid: status?.gc_dsid || null,
@@ -803,6 +974,7 @@ async function startPreviewAndUpload() {
             first_run: set ? set.runs[0] || null : null,
             // The run's first injection picks the calibration that was in force.
             gc_timestamp: gcPacket ? gcPacket.dataset_fields.timestamp || null : null,
+            flow_rate_sccm: flow ? flow.rate : null,
             gc_sha256: gcSha,
             gc_instrument: set ? gcInstrument.id : null,
             ecs: ecEntries.map((entry, i) => ({ sha256: ecShas[i], filename: entry.file.name })),
@@ -811,12 +983,15 @@ async function startPreviewAndUpload() {
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
 
+        prepareRes.flow_rate_source = flow ? flow.source : null;
         // A calibration done after this run's first injection is only used if the user chooses it.
+        // Without an outlet flow rate the preview lets the user choose among all calibrations instead.
         let useNewestCalibration = false;
-        const newer = set ? prepareRes.newer_calibration : null;
+        const newer = set && !prepareRes.calibration_choices?.length ? prepareRes.newer_calibration : null;
         if (newer) {
             const current = prepareRes.calibration;
-            const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'})`;
+            const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'}`
+                + (flow ? `, ${calibrationFlowRate(cal)})` : ')');
             useNewestCalibration = confirm(
                 `A newer calibration of ${gcInstrument.name} than this run's first injection was found: ${name(newer)}.\n\n`
                 + `Use it instead of ${current ? name(current) : 'no calibration'}?\n\n`
@@ -852,6 +1027,24 @@ async function startPreviewAndUpload() {
     } catch (e) {
         showAlert('error', `Preview generation failed: ${e.message}`);
     }
+}
+
+// The outlet flow rate (sccm) of the stream the GC analyzes, as { rate, source }, or null when none
+// is known. The mean flow of the device given the stream's outlet purpose in the mass flow file
+// comes first; the outlet flow rate of the loaded default parameters ("n/a" or empty: none) is the
+// fallback. The calibration made at the closest flow rate is used when it is known.
+function gcOutletFlowRate(stream) {
+    const device = readMassFlowRoles()[`${stream}_outlet`];
+    const measured = device ? massFlowControllers()[device]?.mean_flow_sccm : null;
+    if (Number.isFinite(measured) && measured > 0) return { rate: measured, source: 'mass flow file' };
+    const value = ((gcDefaultParameters?.parameters || {})[stream] || {}).outlet_gas_flow_rate_sccm;
+    const rate = Number(value);
+    return value && Number.isFinite(rate) && rate > 0 ? { rate, source: 'default parameters' } : null;
+}
+
+function calibrationFlowRate(cal) {
+    return cal.flow_rate_sccm === null || cal.flow_rate_sccm === undefined
+        ? 'no flow rate recorded' : `made at ${cal.flow_rate_sccm} sccm`;
 }
 
 // Set from the linked samples and the page's choices, not edited in the preview.
@@ -914,7 +1107,7 @@ function renderPacketSection(prefix, title, part) {
     }
 
     html += '<h4 style="margin:10px 0 6px; color:#1a365d; border-bottom:1px solid #e2e8f0; padding-bottom:4px;">Dataset Fields</h4>';
-    html += '<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">';
+    html += '<div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; margin-bottom:12px;">';
     datasetDescriptors.forEach(desc => {
         html += `<div>
             <label style="font-weight:600; display:block; margin-bottom:2px;">${escapeHtml(desc.label)}</label>
@@ -933,7 +1126,7 @@ function renderPacketSection(prefix, title, part) {
     for (const [groupName, descs] of Object.entries(groups)) {
         html += `<details style="margin-bottom:8px; border:1px solid #e2e8f0; border-radius:4px; padding:6px 10px; background:#fff;">
             <summary style="font-weight:700; cursor:pointer; color:#2d3748;">${escapeHtml(groupName)} (${descs.length} fields)</summary>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">`;
+            <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin-top:8px;">`;
         descs.forEach(desc => {
             const val = desc.value ?? '';
             const missingBadge = desc.missing
@@ -964,9 +1157,12 @@ function renderDefaultParameters(prepareRes) {
         <p class="help-text" style="margin-bottom:6px;">Loaded from <code>${escapeHtml(gcDefaultParameters.dataset_mfid)}</code>. Edit any value for this upload; it is saved on the GC-EC parent as default_parameters.</p>`;
     for (const section of DEFAULT_DATASET_SECTIONS) {
         const given = (section.key ? values[section.key] : values) || {};
+        // Entry tab choices (GC, mass flow device purposes) are set there, not shown here.
+        const fields = section.fields.filter(field => !field.entry);
+        if (!fields.length) continue;
         html += `<div class="subsection-header" style="margin-top:10px;">${escapeHtml(section.label)}</div>`;
         html += '<div class="params-grid">';
-        for (const field of section.fields) {
+        for (const field of fields) {
             const id = `dp_${section.key || 'top'}_${field.key}`;
             let control;
             if (field.type === 'sample') {
@@ -1018,6 +1214,25 @@ function collectDefaultParameters() {
     return params;
 }
 
+function calibrationBasis(cal, prepareRes, newest) {
+    const flowRate = prepareRes.flow_rate_sccm;
+    const when = newest ? 'later than this run' : 'before this run';
+    if (flowRate === null || flowRate === undefined) return `the ${newest ? 'newest' : 'latest'} of this instrument (${when})`;
+    return `${calibrationFlowRate(cal)}, the closest of this instrument to the outlet flow rate of ${escapeHtml(String(flowRate))} sccm (${escapeHtml(prepareRes.flow_rate_source)}; ${when})`;
+}
+
+// Shown only when no outlet flow rate is known for the analyzed stream: the user chooses the calibration.
+function renderCalibrationChoice(prepareRes, gcStream) {
+    const current = prepareRes.calibration?.dataset_mfid || '';
+    const label = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'}), ${calibrationFlowRate(cal)}`;
+    const options = [`<option value=""${current ? '' : ' selected'}>None (no calibration)</option>`,
+        ...prepareRes.calibration_choices.map(cal =>
+            `<option value="${escapeHtml(cal.dataset_mfid)}"${cal.dataset_mfid === current ? ' selected' : ''}>${escapeHtml(label(cal))}</option>`)];
+    return `<select id="gc-calibration-choice" style="max-width:100%; padding:4px;">${options.join('')}</select>`
+        + `<div class="help-text">No outlet flow rate is known for the ${escapeHtml(gcStream)} stream (neither from its outlet device in the mass flow file nor from the default parameters), `
+        + 'so choose the calibration. The latest one from before this run is preselected.</div>';
+}
+
 function renderPreviewModal(opts) {
     const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, gcInstrument, gcStream, useNewestCalibration } = opts;
     let html = '<div class="preview-container" style="font-size:13px;">';
@@ -1037,9 +1252,11 @@ function renderPreviewModal(opts) {
     if (set) {
         const cal = prepareRes.calibration;
         html += `<br><strong>GC instrument:</strong> ${escapeHtml(gcInstrument.name)}, <strong>stream:</strong> ${escapeHtml(gcStream)}`;
-        html += '<br><strong>GC calibration:</strong> ' + (cal
-            ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), ${useNewestCalibration ? 'the newest of this instrument (later than this run)' : 'the latest of this instrument before this run'}`
-            : '<em>none found for this instrument from before this run</em>');
+        html += '<br><strong>GC calibration:</strong> ' + (prepareRes.calibration_choices?.length
+            ? renderCalibrationChoice(prepareRes, gcStream)
+            : cal
+                ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), ${calibrationBasis(cal, prepareRes, useNewestCalibration)}`
+                : '<em>none found for this instrument from before this run</em>');
     }
     html += '<br><strong>Linked samples (all datasets):</strong> ';
     const r = prepareRes.resolved_materials || {};
@@ -1086,6 +1303,8 @@ function renderPreviewModal(opts) {
     }
 
     showModal('Preview & Confirm Upload', html, async () => {
+        // Without a choice shown the server picks the calibration; with one, "" means none.
+        opts.calibrationMfid = document.getElementById('gc-calibration-choice')?.value ?? null;
         restoreModalStyle();
         const defaultParams = gcDefaultParameters ? collectDefaultParameters() : null;
         if (defaultParams) {
@@ -1401,7 +1620,8 @@ async function setStatusPayload(set, gcDsid) {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots, gcInstrument, gcStream, useNewestCalibration, parentMeta } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots, gcInstrument, gcStream, useNewestCalibration, parentMeta,
+        calibrationMfid } = opts;
     // What the upload is called in messages and on its QR label: the parent's name, which the
     // server takes from the GC dataset, or the first EC dataset without GC (as edited in the preview).
     const uploadName = (gc || ecs[0]).packet.dataset_fields.dataset_name;
@@ -1433,6 +1653,9 @@ async function executeConfirmAndUpload(opts) {
             gc_instrument: gc && gcInstrument ? gcInstrument.id : null,
             gc_stream: gcStream,
             use_newest_calibration: !!useNewestCalibration,
+            flow_rate_sccm: prepareRes.flow_rate_sccm ?? null,
+            calibration_mfid: calibrationMfid || null,
+            no_calibration: calibrationMfid === '',
             parent_metadata: parentMeta,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });

@@ -634,12 +634,85 @@ class B30GcEcTests(unittest.TestCase):
     # calibration
 
     def calibration(self, name, timestamp, instrument=INSTRUMENT_MFID, project_id="proj-2",
-                    measurement="Gas Chromatography", data_type="Calibration"):
-        # Shaped like production's calibration: GC measurement, data_type "Calibration".
+                    measurement="Gas Chromatography", data_type="Calibration", flow_rate=None):
+        # Shaped like production's calibration: GC measurement, data_type "Calibration", and
+        # scientific metadata {"calibrations": {}, "flow_rate_sccm": ..., "calibration_model": {}}.
+        metadata = {"calibrations": {}, "calibration_model": {}}
+        if flow_rate is not None:
+            metadata["flow_rate_sccm"] = flow_rate
         return cruc_client.datasets.create(Dataset(
             dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=instrument,
             measurement=measurement, data_type=data_type, timestamp=timestamp,
-        ))["dataset_mfid"]
+        ), scientific_metadata=metadata)["dataset_mfid"]
+
+    RUN = {"gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1"}
+
+    def test_the_calibration_made_at_the_closest_outlet_flow_rate_is_used(self):
+        self.calibration("old 5", "2026-01-01T09:00:00", flow_rate=5)
+        closest_newer = self.calibration("closest, newer", "2026-01-20T09:00:00", flow_rate=2)
+        self.calibration("closest, older", "2026-01-10T09:00:00", flow_rate=2)
+        self.calibration("far", "2026-01-22T09:00:00", flow_rate=10)
+        self.calibration("no flow rate", "2026-01-25T09:00:00")
+        later = self.calibration("later, closest", "2026-02-01T09:00:00", flow_rate=2.4)
+
+        body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, "flow_rate_sccm": "2.2"}).get_json()
+        self.assertEqual(body["calibration"]["dataset_mfid"], closest_newer)
+        self.assertEqual(body["calibration"]["flow_rate_sccm"], 2)
+        self.assertEqual(body["flow_rate_sccm"], 2.2)
+        # The later one is offered (and used) only when chosen, as without a flow rate.
+        self.assertEqual(body["newer_calibration"]["dataset_mfid"], later)
+        # With a flow rate nothing is left for the user to choose.
+        self.assertEqual(body["calibration_choices"], [])
+
+        for choice, expected in ((False, closest_newer), (True, later)):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": f"set_{choice}", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "flow_rate_sccm": 2.2, "use_newest_calibration": choice})
+            self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], expected)
+
+    def test_calibrations_without_a_flow_rate_count_only_when_none_has_one(self):
+        newest = self.calibration("newest", "2026-01-20T09:00:00")
+        self.calibration("older", "2026-01-10T09:00:00")
+        body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, "flow_rate_sccm": 3}).get_json()
+        self.assertEqual(body["calibration"]["dataset_mfid"], newest)
+
+    def test_without_an_outlet_flow_rate_the_user_chooses_among_the_instruments_calibrations(self):
+        in_force = self.calibration("in force", "2026-01-20T09:00:00", flow_rate=2)
+        older = self.calibration("older", "2026-01-10T09:00:00", flow_rate=5)
+        later = self.calibration("later", "2026-02-01T09:00:00")
+        self.calibration("other gc", "2026-01-25T09:00:00", instrument=self.GC2, flow_rate=2)
+        for given in ({}, {"flow_rate_sccm": "n/a"}, {"flow_rate_sccm": ""}, {"flow_rate_sccm": 0}, {"flow_rate_sccm": -1}):
+            with self.subTest(given=given):
+                body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, **given}).get_json()
+                self.assertEqual(body["calibration"]["dataset_mfid"], in_force)
+                self.assertIsNone(body["flow_rate_sccm"])
+                self.assertEqual([(c["dataset_mfid"], c["flow_rate_sccm"]) for c in body["calibration_choices"]],
+                                 [(later, None), (in_force, 2), (older, 5)])
+
+        for chosen in (older, later):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": f"set_{chosen}", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "calibration_mfid": chosen})
+            self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], chosen)
+
+        # Choosing none links no calibration, and that is not reported as a missing one.
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "set_none", "timestamp": self.RUN["gc_timestamp"]},
+                   "scientific_metadata": {"gc_set": {}}},
+            "gc_instrument": "b30_sri_gc1", "calibration_mfid": None, "no_calibration": True}).get_json()
+        self.assertIsNone(res["calibration"])
+        self.assertIsNone(res["calibration_warning"])
+
+    def test_a_chosen_calibration_must_belong_to_the_selected_gc(self):
+        other = self.calibration("other gc", "2026-01-25T09:00:00", instrument=self.GC2)
+        for bad in (other, "nope"):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": "set", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "calibration_mfid": bad})
+            self.assertEqual(res.status_code, 400, bad)
 
     def test_confirm_links_the_calibration_in_force_when_the_run_was_measured(self):
         self.calibration("old", "2026-01-01T09:00:00")
@@ -684,6 +757,7 @@ class B30GcEcTests(unittest.TestCase):
 
     def test_confirm_records_the_gc_instrument_and_stream_and_files_the_gc_dataset_under_it(self):
         gc2_cal = self.calibration("gc2", "2026-01-10T09:00:00", instrument=self.GC2)
+        self.crucible_instruments()
         res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
             "gc": {"dataset_fields": {"dataset_name": "gc2_set", "timestamp": "2026-01-27T17:37:03"},
                    "scientific_metadata": {"gc_set": {}}},
@@ -695,12 +769,12 @@ class B30GcEcTests(unittest.TestCase):
         gc = self.store["datasets"][data["gc"]["dataset_mfid"]]
         self.assertEqual(gc["instrument_mfid"], self.GC2)
         self.assertEqual(gc["scientific_metadata"]["gc_instrument_mfid"], self.GC2)
-        self.assertEqual(gc["scientific_metadata"]["gc_instrument_name"], "b30 - SRI GC #2 N11486")
+        self.assertEqual(gc["scientific_metadata"]["gc_instrument_name"], "Crucible GC 2")
         self.assertEqual(gc["scientific_metadata"]["gc_stream"], "anode")
         self.assertEqual(data["calibration"]["dataset_mfid"], gc2_cal)
         parent = self.store["datasets"][data["parent"]["dataset_mfid"]]
         self.assertEqual({k: parent["scientific_metadata"]["GC"][k] for k in ("stream", "instrument_mfid", "instrument_name")},
-                         {"stream": "anode", "instrument_mfid": self.GC2, "instrument_name": "b30 - SRI GC #2 N11486"})
+                         {"stream": "anode", "instrument_mfid": self.GC2, "instrument_name": "Crucible GC 2"})
         self.assertEqual(parent["instrument_mfid"], INSTRUMENT_MFID)
         self.assertNotIn("gc_stream", self.store["datasets"][data["ec"]["dataset_mfid"]]["scientific_metadata"] or {})
 
@@ -782,11 +856,11 @@ class B30GcEcTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
 
     def test_page_offers_both_gcs_unselected_and_the_cathode_stream_by_default(self):
+        self.crucible_instruments()
         html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
         self.assertIn('<option value="" selected>Select GC instrument', html)
-        self.assertIn('<option value="b30_sri_gc1">b30 - SRI GC #1 N10754</option>', html)
-        for n, name in ((2, "N11486"), (3, "N9825"), (4, "N10752"), (5, "N10753")):
-            self.assertIn(f'<option value="b30_sri_gc{n}">b30 - SRI GC #{n} {name}</option>', html)
+        for n in range(1, 6):
+            self.assertIn(f'<option value="b30_sri_gc{n}">Crucible GC {n}</option>', html)
         self.assertIn('<option value="cathode" selected>Cathode</option>', html)
         self.assertIn('<option value="anode">Anode</option>', html)
 
@@ -912,6 +986,8 @@ class B30GcEcTests(unittest.TestCase):
         # default dataset), outside the details.
         self.assertEqual(html.count('class="section ec-printer-section"'), html.count('class="tab-panel"') - 1)
         self.assertIn('id="dd-print"', html)
+        self.assertIn('id="dd-load-mfid"', html)
+        self.assertIn('id="dd-overwrite"', html)
 
     def test_cell_design_takes_any_cad_file_in_electrode_and_other_groups(self):
         html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
@@ -1011,6 +1087,139 @@ class B30GcEcTests(unittest.TestCase):
         for bad, status in ((other, 403), (not_defaults, 400), ("nope", 400)):
             with self.subTest(bad=bad):
                 self.assertEqual(self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": bad}).status_code, status)
+
+    def create_defaults(self, cell, anolyte, name="TEST_defaults", extra=None):
+        return self.client.post("/b30-gc-ec/api/default-datasets", json={
+            "dataset_name": name, "scientific_metadata": self.default_metadata(cell, anolyte, extra)}).get_json()["dataset_mfid"]
+
+    def test_loading_a_default_dataset_returns_every_field_for_the_form(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        dsid = self.create_defaults(cell, anolyte)
+        res = self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": dsid}).get_json()
+        self.assertEqual(res["values"], {
+            "cell": {"sample_mfid": cell, "type": "MEA cell", "torque": "0.1", "torque_unit": "N m"},
+            "electrode_configuration": {"configuration": "two-electrode"},
+            "GC": {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"},
+            "anode": {"type": "mesh", "feed_gas": "n/a", "electrolyte_mfid": anolyte},
+        })
+
+    def test_gc_choice_and_mass_flow_purposes_are_saved_and_loaded_but_are_not_preview_parameters(self):
+        self.crucible_instruments()
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        metadata = self.default_metadata(cell, anolyte)
+        metadata["GC"].update(instrument="b30_sri_gc2", stream="anode")
+        metadata["mass_flow"] = {"cathode_inlet": "1", "anode_outlet": "3", "other_5": "9"}
+        dsid = self.client.post("/b30-gc-ec/api/default-datasets", json={
+            "dataset_name": "TEST_defaults", "scientific_metadata": metadata}).get_json()["dataset_mfid"]
+        saved = self.store["datasets"][dsid]["scientific_metadata"]
+        self.assertEqual(saved["GC"]["instrument"], "b30_sri_gc2")
+        self.assertEqual(saved["mass_flow"], metadata["mass_flow"])
+
+        res = self.client.post("/b30-gc-ec/api/default-dataset", json={"dataset_mfid": dsid}).get_json()
+        self.assertEqual(res["values"]["GC"]["stream"], "anode")
+        self.assertEqual(res["values"]["mass_flow"], metadata["mass_flow"])
+        self.assertEqual(res["parameters"]["GC"], {"carrier_gas_1": "Ar", "sample_loop_volume_uL": "1000"})
+        self.assertNotIn("mass_flow", res["parameters"])
+
+        for section, value in (("GC", {"instrument": "b30_sri_gc9"}), ("GC", {"stream": "side"}),
+                               ("mass_flow", {"anode_inlet": "2", "other_1": "2"})):
+            bad = self.default_metadata(cell, anolyte, {"mass_flow": {}})
+            bad[section].update(value)
+            with self.subTest(value=value):
+                res = self.client.post("/b30-gc-ec/api/default-datasets", json={
+                    "dataset_name": "TEST_bad", "scientific_metadata": bad})
+                self.assertEqual(res.status_code, 400, res.get_data(as_text=True))
+
+        html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        self.assertIn('data-section="GC" data-key="instrument"', html)
+        self.assertIn('<option value="b30_sri_gc2">Crucible GC 2</option>', html)
+        self.assertEqual(html.count('class="dd-device"'), 9)
+        self.assertNotIn('data-section="mass_flow" data-key="anode_inlet"', html)
+        self.assertIn('["other_5", "Other 5"]', html)
+
+    def test_overwriting_a_default_dataset_replaces_its_values_and_links_new_samples(self):
+        cell, anolyte, membrane = self.sample("Cell"), self.sample("Anolyte"), self.sample("Membrane")
+        dsid = self.create_defaults(cell, anolyte)
+        before = len(self.store["datasets"])
+        metadata = {"cell": {"type": "H cell"}, "membrane": {"sample_mfid": membrane}}
+        res = self.client.put(f"/b30-gc-ec/api/default-datasets/{dsid}", json={
+            "dataset_name": "TEST_renamed", "scientific_metadata": metadata})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        rec = self.store["datasets"][dsid]
+        self.assertEqual(len(self.store["datasets"]), before)
+        self.assertEqual(rec["dataset_name"], "TEST_renamed")
+        # Fields cleared in the form are gone, not merged back in.
+        self.assertEqual(rec["scientific_metadata"], metadata)
+        self.assertEqual({s for s, d in self.store["sample_datasets"] if d == dsid}, {cell, anolyte, membrane})
+        self.assertEqual(res.get_json()["still_linked_samples"], sorted({cell, anolyte}))
+
+    def test_overwriting_is_limited_to_default_datasets_of_the_project_and_validated(self):
+        cell, anolyte = self.sample("Cell"), self.sample("Anolyte")
+        dsid = self.create_defaults(cell, anolyte)
+        other = cruc_client.datasets.create(Dataset(dataset_name="x", project_id="proj-2", owner=self.orcid,
+                                                    measurement="GC-EC default parameters"))["dataset_mfid"]
+        not_defaults = self.gc_dataset("a", {})
+        ok = {"dataset_name": "n", "scientific_metadata": {}}
+        for target, body, status in ((other, ok, 403), (not_defaults, ok, 400), ("nope", ok, 400),
+                                     (dsid, {"dataset_name": "", "scientific_metadata": {}}, 400),
+                                     (dsid, {"dataset_name": "n", "scientific_metadata": {"GC": {"carrier_gas_1": "Xe"}}}, 400)):
+            with self.subTest(target=target, body=body):
+                res = self.client.put(f"/b30-gc-ec/api/default-datasets/{target}", json=body)
+                self.assertEqual(res.status_code, status, res.get_data(as_text=True))
+        self.assertEqual(self.store["datasets"][dsid]["dataset_name"], "TEST_defaults")
+        self.assertEqual(self.store["datasets"][dsid]["scientific_metadata"]["GC"]["carrier_gas_1"], "Ar")
+
+    PORTS = {"0tmfg17radzgf000w544pxmwer": "5457", "0tnvwym1whst3000t7cvje7ew4": "5865",
+             "06h66106d1r6sc9sbjjx0zr6qc": "7604", "06h660d7gntjs3ehajcb2j0xxc": "5433",
+             "06h65zp9pdya1b08j0rtbrsfpr": "5454"}
+    NAMES = {m: f"Crucible GC {n}" for n, m in enumerate(PORTS, 1)}
+
+    def crucible_instruments(self, ports=None):
+        ports = self.PORTS if ports is None else ports
+        for mfid, name in self.NAMES.items():
+            self.store["instruments"][mfid] = {"unique_id": mfid, "instrument_name": name, "other_id": ports.get(mfid)}
+
+    def check_port(self, instrument, port, ports=None):
+        self.crucible_instruments(ports)
+        return self.client.post("/b30-gc-ec/api/check-gc-instrument",
+                                    json={"gc_instrument": instrument, "port": port})
+
+    def test_a_matching_control_file_port_is_not_flagged(self):
+        self.assertEqual(self.check_port("b30_sri_gc2", "5865").get_json(), {"status": "match", "port": "5865"})
+
+    def test_a_mismatching_port_names_the_gc_it_belongs_to(self):
+        res = self.check_port("b30_sri_gc1", "5865").get_json()
+        self.assertEqual(res["status"], "mismatch")
+        self.assertEqual(res["expected_port"], "5457")
+        self.assertEqual(res["suggested"], ["Crucible GC 2"])
+        self.assertEqual(res["instrument_name"], "Crucible GC 1")
+        self.assertEqual(self.check_port("b30_sri_gc1", "9999").get_json()["suggested"], [])
+
+    def test_the_port_check_is_unknown_when_crucible_has_no_port_or_fails(self):
+        self.assertEqual(self.check_port("b30_sri_gc1", "5457", ports={}).get_json()["status"], "unknown")
+        with patch.object(cruc_client.instruments, "get", side_effect=RuntimeError("down")):
+            res = self.client.post("/b30-gc-ec/api/check-gc-instrument",
+                                   json={"gc_instrument": "b30_sri_gc1", "port": "5457"})
+        self.assertEqual(res.get_json()["status"], "unknown")
+
+    def test_the_gc_id_stands_in_for_a_name_crucible_cannot_give_and_is_not_saved_as_one(self):
+        with patch.object(cruc_client.instruments, "get", side_effect=RuntimeError("down")):
+            html = self.client.get("/b30-gc-ec/").get_data(as_text=True)
+        self.assertIn('<option value="b30_sri_gc1">b30_sri_gc1</option>', html)
+        # The fake store has no instruments, so the name stays out of the GC dataset.
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "gc_set", "timestamp": "2026-01-27T17:37:03"},
+                   "scientific_metadata": {"gc_set": {}}},
+            "gc_instrument": "b30_sri_gc2",
+        })
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        gc = self.store["datasets"][res.get_json()["gc"]["dataset_mfid"]]
+        self.assertNotIn("gc_instrument_name", gc["scientific_metadata"])
+        self.assertIn("No calibration of b30_sri_gc2", res.get_json()["calibration_warning"])
+
+    def test_the_port_check_validates_its_input(self):
+        self.assertEqual(self.check_port("nope", "5457").status_code, 400)
+        self.assertEqual(self.check_port("b30_sri_gc1", "").status_code, 400)
 
     def test_a_default_dataset_in_the_earlier_layout_loads_in_todays(self):
         reference = self.sample("Reference")

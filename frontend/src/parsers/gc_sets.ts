@@ -3,9 +3,10 @@
 // A set is one FID and one TCD results log with otherwise identical names, the
 // control file (.CON) they were recorded with, and one chromatogram export (.ASC)
 // per logged run. Logs name their runs ("<run>.CHR") in the first column and, when
-// the control file prints it, the control-file path in another column. Control
-// files name their logs in "<CHANNEL n POSTRUN LOG FILENAME>" entries, which is
-// the fallback when the logs do not print the control-file path.
+// the control file prints it, the control-file path in another column (its folders tell
+// apart control files of the same name in the selection). Control files name their logs
+// in "<CHANNEL n POSTRUN LOG FILENAME>" entries, which is the fallback when the logs do
+// not print the control-file path.
 
 export type GcFileInput<T = unknown> = {
   file: T
@@ -42,6 +43,7 @@ const OS_JUNK = new Set([".ds_store", "thumbs.db", "desktop.ini"])
 // The last FID/TCD token in a log name: "GC_FID.LOG", "20260924_01_testing_TCD.LOG".
 const DETECTOR_TOKEN = /(FID|TCD)(?!.*(?:FID|TCD))/i
 const CON_LOG_ENTRY = /^<CHANNEL\s+\d+\s+POSTRUN\s+LOG\s+FILENAME>=(.*)$/i
+const CON_CHANNEL_1_PORT = /^<CHANNEL\s+1\s+PORT>\s*=\s*(.*)$/i
 
 function lower(name: string): string {
   return name.toLowerCase()
@@ -70,10 +72,14 @@ function unquote(field: string): string {
     : trimmed
 }
 
-/** Runs and control-file names that a GC results log refers to. */
-export function readGcLogReferences(text: string): { runs: string[]; controlFiles: string[] } {
+/**
+ * Runs and control files that a GC results log refers to: the control files' names and, in the
+ * same order, the paths as the log saved them (on the instrument PC).
+ */
+export function readGcLogReferences(text: string): { runs: string[]; controlFiles: string[]; controlPaths: string[] } {
   const runs: string[] = []
   const controlFiles: string[] = []
+  const controlPaths: string[] = []
   for (const line of textLines(text)) {
     const fields = line.split("\t").map(unquote)
     const runMatch = /^(.*)\.CHR$/i.exec(fields[0] || "")
@@ -82,10 +88,13 @@ export function readGcLogReferences(text: string): { runs: string[]; controlFile
     for (const field of fields.slice(1)) {
       if (!/\.CON$/i.test(field)) continue
       const name = pathBasename(field)
-      if (name && !controlFiles.some((c) => lower(c) === lower(name))) controlFiles.push(name)
+      if (name && !controlFiles.some((c) => lower(c) === lower(name))) {
+        controlFiles.push(name)
+        controlPaths.push(field)
+      }
     }
   }
-  return { runs, controlFiles }
+  return { runs, controlFiles, controlPaths }
 }
 
 /** Log filenames a control file writes its post-run results to. */
@@ -98,6 +107,27 @@ export function readControlFileLogNames(text: string): string[] {
     if (name && !names.includes(name)) names.push(name)
   }
   return names
+}
+
+/** The "<CHANNEL 1 PORT>=" value of a GC control file, which identifies the GC ("" if absent). */
+export function parseGcControlPort(text: string): string {
+  for (const line of textLines(text)) {
+    const match = CON_CHANNEL_1_PORT.exec(line.trim())
+    if (match) return match[1].trim()
+  }
+  return ""
+}
+
+/** The lowercased folder names of a Windows or POSIX path, without its file name. */
+function folderParts(path: string): string[] {
+  return path.trim().split(/[\\/]/).filter(Boolean).slice(0, -1).map(lower)
+}
+
+/** How many folder names two paths share at their ends (the folder holding the file first). */
+function sharedTail(a: string[], b: string[]): number {
+  let n = 0
+  while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++
+  return n
 }
 
 /** The folder part of a relative path ("" for a file at the top of the selection). */
@@ -149,12 +179,19 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
     }
   }
   const ofExt = (ext: string) => usable.filter((f) => splitExt(f.name).ext === ext)
-  // The file `name` next to the logs in `dir`, else the only file of that name anywhere.
-  const lookup = (name: string, dir: string): { input?: GcFileInput<T>; ambiguous?: boolean } => {
+  // The file `name` next to the logs in `dir`, else the only file of that name anywhere. With the
+  // path the log saved for it, else the one whose folders match the end of that path best.
+  const lookup = (name: string, dir: string, savedPath = ""): { input?: GcFileInput<T>; ambiguous?: boolean } => {
     const local = byDir.get(dir)?.get(lower(name))
     if (local && local.length === 1) return { input: local[0] }
     const anywhere = byName.get(lower(name)) || []
     if (anywhere.length === 1) return { input: anywhere[0] }
+    if (anywhere.length > 1 && savedPath) {
+      const saved = folderParts(savedPath)
+      const scores = anywhere.map((input) => sharedTail(saved, folderParts(input.relativePath || "")))
+      const best = Math.max(...scores)
+      if (best > 0 && scores.filter((s) => s === best).length === 1) return { input: anywhere[scores.indexOf(best)] }
+    }
     return { ambiguous: anywhere.length > 1 }
   }
 
@@ -204,18 +241,25 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
     if (!runs.length) warnings.push("neither log lists any runs")
 
     const referenced = [...fidRefs.controlFiles]
-    for (const name of tcdRefs.controlFiles) {
-      if (!referenced.some((r) => lower(r) === lower(name))) referenced.push(name)
-    }
+    const savedPaths = new Map<string, string>()
+    fidRefs.controlFiles.forEach((name, i) => savedPaths.set(lower(name), fidRefs.controlPaths[i]))
+    tcdRefs.controlFiles.forEach((name, i) => {
+      if (referenced.some((r) => lower(r) === lower(name))) return
+      referenced.push(name)
+      savedPaths.set(lower(name), tcdRefs.controlPaths[i])
+    })
     const setControlFiles: GcFileInput<T>[] = []
     const missingControlFiles: string[] = []
     if (referenced.length) {
       for (const name of referenced) {
-        const found = lookup(name, pair.dir)
+        const saved = savedPaths.get(lower(name)) || name
+        const found = lookup(name, pair.dir, saved)
         if (found.input) setControlFiles.push(found.input)
         else {
           missingControlFiles.push(name)
-          if (found.ambiguous) warnings.push(`several folders contain ${name}; put it next to the logs`)
+          warnings.push(found.ambiguous
+            ? `several folders contain ${name} and none matches the path ${saved} saved in the logs; put it next to the logs`
+            : `control file not found: ${saved} (select a folder that contains it)`)
         }
       }
     } else {
@@ -231,9 +275,6 @@ export async function planGcSets<T>(inputs: GcFileInput<T>[]): Promise<GcSetPlan
       }
     }
     if (setControlFiles.length > 1) warnings.push("the logs reference more than one control file")
-    if (missingControlFiles.length) {
-      warnings.push(`control file not in folder: ${missingControlFiles.join(", ")}`)
-    }
 
     const ascFiles: GcFileInput<T>[] = []
     const missingAsc: string[] = []

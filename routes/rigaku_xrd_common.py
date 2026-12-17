@@ -36,6 +36,7 @@ class RigakuXrdPage:
     extension: str               # ".ras" or ".rasx"
     images: bool = False         # a 2D detector image may join its scan's dataset
     is_child: Callable[[dict], bool] = is_ingestor_child
+    logbook_all_projects: bool = False  # list the instrument's datasets from every project
 
     @property
     def data_format(self) -> str:
@@ -92,6 +93,7 @@ def register_rigaku_routes(bp, page: RigakuXrdPage) -> None:
         logbook_cols=LOGBOOK_COLS,
         dataset_to_row=dataset_to_row,
         is_child=page.is_child,
+        logbook_all_projects=page.logbook_all_projects,
     ))
 
 
