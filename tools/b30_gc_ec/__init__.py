@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -351,19 +352,30 @@ def prepare_preview():
         mf_reused = bool(mf_dsid)
     mf_file = _file_state(mf_dsid, mf_filename, mf_sha256) if mf_reused and mf_filename else None
 
-    try:
-        before, newest = (_calibration_for(data.get("gc_timestamp"), gc_instrument["mfid"], both=True)
-                          if gc_instrument else (None, None))
-        calibration = _calibration_summary(before)
-        # Offered only when the newest calibration is a different, later one than the default.
-        newer_calibration = _calibration_summary(newest if newest and newest is not before else None)
-    except Exception as e:
-        logger.warning(f"Failed looking up the GC calibration: {e}")
-        calibration = newer_calibration = None
+    # The outlet flow rate of the analyzed stream picks the calibration made at the closest flow;
+    # without one the user chooses (calibration_choices).
+    flow_rate = _flow_rate(data.get("flow_rate_sccm"))
+    calibration = newer_calibration = None
+    choices = []
+    if gc_instrument:
+        try:
+            calibrations = _instrument_calibrations(gc_instrument["mfid"])
+            before, newest = _calibration_for(data.get("gc_timestamp"), gc_instrument["mfid"], both=True,
+                                              flow_rate=flow_rate, calibrations=calibrations)
+            calibration = _calibration_summary(before)
+            # Offered only when the newest calibration is a different, later one than the default.
+            newer_calibration = _calibration_summary(newest if newest and newest is not before else None)
+            if flow_rate is None:
+                choices = _calibration_choices(calibrations)
+        except Exception as e:
+            logger.warning(f"Failed looking up the GC calibration: {e}")
+            calibration = newer_calibration = None
 
     return jsonify({
         "calibration": calibration,
         "newer_calibration": newer_calibration,
+        "flow_rate_sccm": flow_rate,
+        "calibration_choices": choices,
         "gc": {"dsid": gc_dsid, "reused_dataset": gc_reused} if (gc_sha256 or known_gc_dsid) else None,
         # One entry per EC file, in the order given; "ec" is the first, for single-file callers.
         "ecs": ecs,
@@ -431,9 +443,15 @@ def _link_child(parent_mfid: str, child_mfid: str, relationship_type: str = "is_
 # measurement is "Gas Chromatography", like ordinary runs); measurement "Calibration" is
 # accepted too. Each GC dataset is linked to the calibration in force when it was measured:
 # the newest calibration whose timestamp is at or before the GC dataset's (first injection)
-# timestamp.
+# timestamp. A calibration records the outlet flow it was made at in its scientific metadata
+# (flow_rate_sccm); when the outlet flow of the analyzed stream is known, the calibration with
+# the closest flow rate is used instead (the newest among equally close ones).
 CALIBRATION_LABEL = "Calibration"
 CALIBRATION_METADATA_KEY = "calibration_dataset_mfid"
+
+
+class CalibrationNotFound(LookupError):
+    """The calibration the user chose is not one of the GC instrument's."""
 
 
 def _is_calibration(ds: dict) -> bool:
@@ -444,31 +462,82 @@ def _calibration_time(ds: dict):
     return parse_ts(ds.get("timestamp") or ds.get("creation_time"))
 
 
-def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False, newest: bool = False):
-    """The calibration of that GC instrument in force at gc_timestamp, or None.
+def _flow_rate(value) -> float | None:
+    """A flow rate in sccm from a number or numeric text; None for anything else ("n/a", "", 0, negative)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        return None
+    return rate if math.isfinite(rate) and rate > 0 else None
 
-    both=True returns (in force, newest of the instrument or None) for offering a later one;
-    newest=True returns the instrument's newest calibration, even if after gc_timestamp.
 
-    Calibrations can be uploaded late, so they are ordered by their own timestamp (the
-    calibration time), not by upload order; the API cannot sort by timestamp.
-    """
-    measured = parse_ts(gc_timestamp)
-    if measured == parse_ts(None):
-        return (None, None) if both else None
+def _calibration_flow_rate(ds: dict) -> float | None:
+    return _flow_rate((ds.get("scientific_metadata") or {}).get("flow_rate_sccm"))
+
+
+def _instrument_calibrations(prod_instrument_mfid: str) -> list[dict]:
+    """Every calibration of that GC instrument, with its scientific metadata (the flow rate).
+
+    Listings come back without metadata, so each calibration is fetched. One that cannot be
+    fetched stays in, without a flow rate."""
     inst = instrument_mfid(prod_instrument_mfid)
     found: dict[str, dict] = {}
     for label_field in ("data_type", "measurement"):
         for ds in cruc_client.datasets.list(instrument_mfid=inst, limit=None, **{label_field: CALIBRATION_LABEL}) or []:
             if ds.get("unique_id") and _is_calibration(ds):
                 found[ds["unique_id"]] = ds
-    best = latest = None
-    for ds in found.values():
-        when = _calibration_time(ds)
-        if when <= measured and (best is None or when > _calibration_time(best)):
-            best = ds
-        if latest is None or when > _calibration_time(latest):
-            latest = ds
+    def with_metadata(ds: dict) -> dict:
+        try:
+            return cruc_client.datasets.get(ds["unique_id"], include_metadata=True) or ds
+        except Exception as e:
+            logger.warning(f"Failed reading calibration '{ds['unique_id']}': {e}")
+            return ds
+
+    if not found:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(found))) as pool:
+        return list(pool.map(with_metadata, found.values()))
+
+
+def _best_calibration(calibrations: list[dict], flow_rate: float | None) -> dict | None:
+    """The newest of the calibrations, or with a flow rate the one calibrated closest to it.
+
+    Calibrations without a recorded flow rate only count when none has one."""
+    rated = [ds for ds in calibrations if _calibration_flow_rate(ds) is not None]
+    if flow_rate is None or not rated:
+        return max(calibrations, key=_calibration_time, default=None)
+    return max(rated, key=lambda ds: (-abs(_calibration_flow_rate(ds) - flow_rate), _calibration_time(ds)))
+
+
+def _calibration_for(gc_timestamp, prod_instrument_mfid: str, both: bool = False, newest: bool = False,
+                     flow_rate: float | None = None, chosen: str | None = None,
+                     calibrations: list[dict] | None = None):
+    """The calibration of that GC instrument in force at gc_timestamp, or None.
+
+    both=True returns (in force, newest of the instrument or None) for offering a later one;
+    newest=True returns the instrument's newest calibration, even if after gc_timestamp.
+    flow_rate (sccm) picks the calibration made at the closest flow rate instead of the newest
+    one, among the same candidates. chosen is the unique_id of a calibration of the
+    instrument the user picked; it wins over everything else (CalibrationNotFound if it is none).
+    calibrations are the instrument's, when already fetched (_instrument_calibrations).
+
+    Calibrations can be uploaded late, so they are ordered by their own timestamp (the
+    calibration time), not by upload order; the API cannot sort by timestamp.
+    """
+    if calibrations is None and (chosen or parse_ts(gc_timestamp) != parse_ts(None)):
+        calibrations = _instrument_calibrations(prod_instrument_mfid)
+    if chosen:
+        for ds in calibrations:
+            if ds["unique_id"] == chosen:
+                return (ds, None) if both else ds
+        raise CalibrationNotFound(f"{chosen} is not a calibration of this GC instrument")
+    measured = parse_ts(gc_timestamp)
+    if measured == parse_ts(None):
+        return (None, None) if both else None
+    best = _best_calibration([ds for ds in calibrations if _calibration_time(ds) <= measured], flow_rate)
+    latest = _best_calibration(calibrations, flow_rate)
     if both:
         return best, latest
     return latest if newest else best
@@ -481,8 +550,14 @@ def _calibration_summary(ds: dict | None) -> dict | None:
         "dataset_mfid": ds["unique_id"],
         "dataset_name": ds.get("dataset_name"),
         "timestamp": ds.get("timestamp") or ds.get("creation_time"),
+        "flow_rate_sccm": _calibration_flow_rate(ds),
         "hub_url": hub_dataset_url(ds["unique_id"]),
     }
+
+
+def _calibration_choices(calibrations: list[dict]) -> list[dict]:
+    """An instrument's calibrations, newest first, for the user to choose from."""
+    return [_calibration_summary(ds) for ds in sorted(calibrations, key=_calibration_time, reverse=True)]
 
 
 def _existing_parent(child_mfids: list[str], project_id: str) -> str | None:
@@ -603,14 +678,20 @@ def confirm_upload():
     except LookupError as e:
         return jsonify({"error": str(e)}), 404
 
-    # The calibration is chosen here from the GC dataset's timestamp, not taken from the browser.
+    # The calibration is looked up here from the GC dataset's timestamp and the outlet flow rate;
+    # the browser only says which of the instrument's calibrations the user chose, if any.
     gc_timestamp = ((gc or {}).get("dataset_fields") or {}).get("timestamp")
     calibration = None
+    no_calibration = bool(data.get("no_calibration"))
     if gc:
         try:
-            # The user can choose the instrument's newest calibration over the one in force at the run.
-            calibration = _calibration_for(gc_timestamp, gc_instrument["mfid"],
-                                           newest=bool(data.get("use_newest_calibration")))
+            # The user can choose the instrument's newest calibration over the one in force at the
+            # run, or (when no outlet flow rate is known) any calibration of the instrument or none.
+            calibration = None if no_calibration else _calibration_for(
+                gc_timestamp, gc_instrument["mfid"], newest=bool(data.get("use_newest_calibration")),
+                flow_rate=_flow_rate(data.get("flow_rate_sccm")), chosen=_clean(data, "calibration_mfid") or None)
+        except CalibrationNotFound as e:
+            return jsonify({"error": str(e)}), 400
         except Exception as e:
             logger.warning(f"Failed looking up the GC calibration: {e}")
         gc_meta = {**(gc.get("scientific_metadata") or {}), GC_STREAM_KEY: gc_stream}
@@ -678,7 +759,7 @@ def confirm_upload():
         except Exception as e:
             calibration_warning = f"Could not link the GC dataset to calibration {calibration['unique_id']}: {e}"
             logger.warning(calibration_warning)
-    elif gc_timestamp:
+    elif gc_timestamp and not no_calibration:
         calibration_warning = f"No calibration of {gc_instrument['name'] or gc_instrument['id']} was found from before this run."
 
     return jsonify({

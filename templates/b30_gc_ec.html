@@ -103,7 +103,7 @@
                             {% endfor %}
                         </select>
                         <div id="gc-instrument-warning" class="alert alert-warning hidden"></div>
-                        <p class="help-text">The GC dataset is filed under this instrument and linked to its latest calibration from before the run.</p>
+                        <p class="help-text">The GC dataset is filed under this instrument and linked to its calibration from before the run: the one made at the flow rate closest to the outlet flow rate of the analyzed stream (the mean flow of its outlet device in the mass flow file, else the default parameters). Without a flow rate you choose it in the preview, with the latest preselected.</p>
                     </div>
                     <div class="form-group">
                         <label for="gc-stream">Stream analyzed by the GC</label>

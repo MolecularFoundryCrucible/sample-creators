@@ -965,6 +965,7 @@ async function startPreviewAndUpload() {
             if (Object.keys(roles).length) mfPacket.scientific_metadata[parsers.MASS_FLOW_ROLES_KEY] = roles;
         }
 
+        const flow = set ? gcOutletFlowRate(gcStream) : null;
         const prepareRes = await api('/b30-gc-ec/api/prepare-preview', 'POST', {
             // A set found by the status check updates its existing GC dataset.
             gc_dsid: status?.gc_dsid || null,
@@ -973,6 +974,7 @@ async function startPreviewAndUpload() {
             first_run: set ? set.runs[0] || null : null,
             // The run's first injection picks the calibration that was in force.
             gc_timestamp: gcPacket ? gcPacket.dataset_fields.timestamp || null : null,
+            flow_rate_sccm: flow ? flow.rate : null,
             gc_sha256: gcSha,
             gc_instrument: set ? gcInstrument.id : null,
             ecs: ecEntries.map((entry, i) => ({ sha256: ecShas[i], filename: entry.file.name })),
@@ -981,12 +983,15 @@ async function startPreviewAndUpload() {
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });
 
+        prepareRes.flow_rate_source = flow ? flow.source : null;
         // A calibration done after this run's first injection is only used if the user chooses it.
+        // Without an outlet flow rate the preview lets the user choose among all calibrations instead.
         let useNewestCalibration = false;
-        const newer = set ? prepareRes.newer_calibration : null;
+        const newer = set && !prepareRes.calibration_choices?.length ? prepareRes.newer_calibration : null;
         if (newer) {
             const current = prepareRes.calibration;
-            const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'})`;
+            const name = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'}`
+                + (flow ? `, ${calibrationFlowRate(cal)})` : ')');
             useNewestCalibration = confirm(
                 `A newer calibration of ${gcInstrument.name} than this run's first injection was found: ${name(newer)}.\n\n`
                 + `Use it instead of ${current ? name(current) : 'no calibration'}?\n\n`
@@ -1022,6 +1027,24 @@ async function startPreviewAndUpload() {
     } catch (e) {
         showAlert('error', `Preview generation failed: ${e.message}`);
     }
+}
+
+// The outlet flow rate (sccm) of the stream the GC analyzes, as { rate, source }, or null when none
+// is known. The mean flow of the device given the stream's outlet purpose in the mass flow file
+// comes first; the outlet flow rate of the loaded default parameters ("n/a" or empty: none) is the
+// fallback. The calibration made at the closest flow rate is used when it is known.
+function gcOutletFlowRate(stream) {
+    const device = readMassFlowRoles()[`${stream}_outlet`];
+    const measured = device ? massFlowControllers()[device]?.mean_flow_sccm : null;
+    if (Number.isFinite(measured) && measured > 0) return { rate: measured, source: 'mass flow file' };
+    const value = ((gcDefaultParameters?.parameters || {})[stream] || {}).outlet_gas_flow_rate_sccm;
+    const rate = Number(value);
+    return value && Number.isFinite(rate) && rate > 0 ? { rate, source: 'default parameters' } : null;
+}
+
+function calibrationFlowRate(cal) {
+    return cal.flow_rate_sccm === null || cal.flow_rate_sccm === undefined
+        ? 'no flow rate recorded' : `made at ${cal.flow_rate_sccm} sccm`;
 }
 
 // Set from the linked samples and the page's choices, not edited in the preview.
@@ -1191,6 +1214,25 @@ function collectDefaultParameters() {
     return params;
 }
 
+function calibrationBasis(cal, prepareRes, newest) {
+    const flowRate = prepareRes.flow_rate_sccm;
+    const when = newest ? 'later than this run' : 'before this run';
+    if (flowRate === null || flowRate === undefined) return `the ${newest ? 'newest' : 'latest'} of this instrument (${when})`;
+    return `${calibrationFlowRate(cal)}, the closest of this instrument to the outlet flow rate of ${escapeHtml(String(flowRate))} sccm (${escapeHtml(prepareRes.flow_rate_source)}; ${when})`;
+}
+
+// Shown only when no outlet flow rate is known for the analyzed stream: the user chooses the calibration.
+function renderCalibrationChoice(prepareRes, gcStream) {
+    const current = prepareRes.calibration?.dataset_mfid || '';
+    const label = cal => `${cal.dataset_name || cal.dataset_mfid} (${cal.timestamp || 'no timestamp'}), ${calibrationFlowRate(cal)}`;
+    const options = [`<option value=""${current ? '' : ' selected'}>None (no calibration)</option>`,
+        ...prepareRes.calibration_choices.map(cal =>
+            `<option value="${escapeHtml(cal.dataset_mfid)}"${cal.dataset_mfid === current ? ' selected' : ''}>${escapeHtml(label(cal))}</option>`)];
+    return `<select id="gc-calibration-choice" style="max-width:100%; padding:4px;">${options.join('')}</select>`
+        + `<div class="help-text">No outlet flow rate is known for the ${escapeHtml(gcStream)} stream (neither from its outlet device in the mass flow file nor from the default parameters), `
+        + 'so choose the calibration. The latest one from before this run is preselected.</div>';
+}
+
 function renderPreviewModal(opts) {
     const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, gcInstrument, gcStream, useNewestCalibration } = opts;
     let html = '<div class="preview-container" style="font-size:13px;">';
@@ -1210,9 +1252,11 @@ function renderPreviewModal(opts) {
     if (set) {
         const cal = prepareRes.calibration;
         html += `<br><strong>GC instrument:</strong> ${escapeHtml(gcInstrument.name)}, <strong>stream:</strong> ${escapeHtml(gcStream)}`;
-        html += '<br><strong>GC calibration:</strong> ' + (cal
-            ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), ${useNewestCalibration ? 'the newest of this instrument (later than this run)' : 'the latest of this instrument before this run'}`
-            : '<em>none found for this instrument from before this run</em>');
+        html += '<br><strong>GC calibration:</strong> ' + (prepareRes.calibration_choices?.length
+            ? renderCalibrationChoice(prepareRes, gcStream)
+            : cal
+                ? `<a href="${escapeHtml(cal.hub_url)}" target="_blank">${escapeHtml(cal.dataset_name || cal.dataset_mfid)}</a> (${escapeHtml(cal.timestamp || '')}), ${calibrationBasis(cal, prepareRes, useNewestCalibration)}`
+                : '<em>none found for this instrument from before this run</em>');
     }
     html += '<br><strong>Linked samples (all datasets):</strong> ';
     const r = prepareRes.resolved_materials || {};
@@ -1259,6 +1303,8 @@ function renderPreviewModal(opts) {
     }
 
     showModal('Preview & Confirm Upload', html, async () => {
+        // Without a choice shown the server picks the calibration; with one, "" means none.
+        opts.calibrationMfid = document.getElementById('gc-calibration-choice')?.value ?? null;
         restoreModalStyle();
         const defaultParams = gcDefaultParameters ? collectDefaultParameters() : null;
         if (defaultParams) {
@@ -1574,7 +1620,8 @@ async function setStatusPayload(set, gcDsid) {
 }
 
 async function executeConfirmAndUpload(opts) {
-    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots, gcInstrument, gcStream, useNewestCalibration, parentMeta } = opts;
+    const { set, ecEntries, gc, ecs, mf, massFlow, prepareRes, slots, gcInstrument, gcStream, useNewestCalibration, parentMeta,
+        calibrationMfid } = opts;
     // What the upload is called in messages and on its QR label: the parent's name, which the
     // server takes from the GC dataset, or the first EC dataset without GC (as edited in the preview).
     const uploadName = (gc || ecs[0]).packet.dataset_fields.dataset_name;
@@ -1606,6 +1653,9 @@ async function executeConfirmAndUpload(opts) {
             gc_instrument: gc && gcInstrument ? gcInstrument.id : null,
             gc_stream: gcStream,
             use_newest_calibration: !!useNewestCalibration,
+            flow_rate_sccm: prepareRes.flow_rate_sccm ?? null,
+            calibration_mfid: calibrationMfid || null,
+            no_calibration: calibrationMfid === '',
             parent_metadata: parentMeta,
             ...Object.fromEntries(Object.entries(slots).map(([role, mfid]) => [`${role}_sample_mfid`, mfid])),
         });

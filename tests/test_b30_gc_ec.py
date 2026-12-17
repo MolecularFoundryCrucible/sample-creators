@@ -634,12 +634,85 @@ class B30GcEcTests(unittest.TestCase):
     # calibration
 
     def calibration(self, name, timestamp, instrument=INSTRUMENT_MFID, project_id="proj-2",
-                    measurement="Gas Chromatography", data_type="Calibration"):
-        # Shaped like production's calibration: GC measurement, data_type "Calibration".
+                    measurement="Gas Chromatography", data_type="Calibration", flow_rate=None):
+        # Shaped like production's calibration: GC measurement, data_type "Calibration", and
+        # scientific metadata {"calibrations": {}, "flow_rate_sccm": ..., "calibration_model": {}}.
+        metadata = {"calibrations": {}, "calibration_model": {}}
+        if flow_rate is not None:
+            metadata["flow_rate_sccm"] = flow_rate
         return cruc_client.datasets.create(Dataset(
             dataset_name=name, project_id=project_id, owner=self.orcid, instrument_mfid=instrument,
             measurement=measurement, data_type=data_type, timestamp=timestamp,
-        ))["dataset_mfid"]
+        ), scientific_metadata=metadata)["dataset_mfid"]
+
+    RUN = {"gc_sha256": "1" * 64, "gc_timestamp": "2026-01-27T17:37:03", "gc_instrument": "b30_sri_gc1"}
+
+    def test_the_calibration_made_at_the_closest_outlet_flow_rate_is_used(self):
+        self.calibration("old 5", "2026-01-01T09:00:00", flow_rate=5)
+        closest_newer = self.calibration("closest, newer", "2026-01-20T09:00:00", flow_rate=2)
+        self.calibration("closest, older", "2026-01-10T09:00:00", flow_rate=2)
+        self.calibration("far", "2026-01-22T09:00:00", flow_rate=10)
+        self.calibration("no flow rate", "2026-01-25T09:00:00")
+        later = self.calibration("later, closest", "2026-02-01T09:00:00", flow_rate=2.4)
+
+        body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, "flow_rate_sccm": "2.2"}).get_json()
+        self.assertEqual(body["calibration"]["dataset_mfid"], closest_newer)
+        self.assertEqual(body["calibration"]["flow_rate_sccm"], 2)
+        self.assertEqual(body["flow_rate_sccm"], 2.2)
+        # The later one is offered (and used) only when chosen, as without a flow rate.
+        self.assertEqual(body["newer_calibration"]["dataset_mfid"], later)
+        # With a flow rate nothing is left for the user to choose.
+        self.assertEqual(body["calibration_choices"], [])
+
+        for choice, expected in ((False, closest_newer), (True, later)):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": f"set_{choice}", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "flow_rate_sccm": 2.2, "use_newest_calibration": choice})
+            self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], expected)
+
+    def test_calibrations_without_a_flow_rate_count_only_when_none_has_one(self):
+        newest = self.calibration("newest", "2026-01-20T09:00:00")
+        self.calibration("older", "2026-01-10T09:00:00")
+        body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, "flow_rate_sccm": 3}).get_json()
+        self.assertEqual(body["calibration"]["dataset_mfid"], newest)
+
+    def test_without_an_outlet_flow_rate_the_user_chooses_among_the_instruments_calibrations(self):
+        in_force = self.calibration("in force", "2026-01-20T09:00:00", flow_rate=2)
+        older = self.calibration("older", "2026-01-10T09:00:00", flow_rate=5)
+        later = self.calibration("later", "2026-02-01T09:00:00")
+        self.calibration("other gc", "2026-01-25T09:00:00", instrument=self.GC2, flow_rate=2)
+        for given in ({}, {"flow_rate_sccm": "n/a"}, {"flow_rate_sccm": ""}, {"flow_rate_sccm": 0}, {"flow_rate_sccm": -1}):
+            with self.subTest(given=given):
+                body = self.client.post("/b30-gc-ec/api/prepare-preview", json={**self.RUN, **given}).get_json()
+                self.assertEqual(body["calibration"]["dataset_mfid"], in_force)
+                self.assertIsNone(body["flow_rate_sccm"])
+                self.assertEqual([(c["dataset_mfid"], c["flow_rate_sccm"]) for c in body["calibration_choices"]],
+                                 [(later, None), (in_force, 2), (older, 5)])
+
+        for chosen in (older, later):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": f"set_{chosen}", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "calibration_mfid": chosen})
+            self.assertEqual(res.get_json()["calibration"]["dataset_mfid"], chosen)
+
+        # Choosing none links no calibration, and that is not reported as a missing one.
+        res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+            "gc": {"dataset_fields": {"dataset_name": "set_none", "timestamp": self.RUN["gc_timestamp"]},
+                   "scientific_metadata": {"gc_set": {}}},
+            "gc_instrument": "b30_sri_gc1", "calibration_mfid": None, "no_calibration": True}).get_json()
+        self.assertIsNone(res["calibration"])
+        self.assertIsNone(res["calibration_warning"])
+
+    def test_a_chosen_calibration_must_belong_to_the_selected_gc(self):
+        other = self.calibration("other gc", "2026-01-25T09:00:00", instrument=self.GC2)
+        for bad in (other, "nope"):
+            res = self.client.post("/b30-gc-ec/api/confirm-upload", json={
+                "gc": {"dataset_fields": {"dataset_name": "set", "timestamp": self.RUN["gc_timestamp"]},
+                       "scientific_metadata": {"gc_set": {}}},
+                "gc_instrument": "b30_sri_gc1", "calibration_mfid": bad})
+            self.assertEqual(res.status_code, 400, bad)
 
     def test_confirm_links_the_calibration_in_force_when_the_run_was_measured(self):
         self.calibration("old", "2026-01-01T09:00:00")
